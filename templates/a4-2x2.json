@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "name": "a4-2x2",
+  "paper": "A4",
+  "rows": 2,
+  "cols": 2,
+  "margin": 24,
+  "gap": 8,
+  "trim": false,
+  "snap": true,
+  "cut": "2x2"
+}

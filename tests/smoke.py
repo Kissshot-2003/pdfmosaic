@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 import sys
 
@@ -220,6 +221,47 @@ def cases() -> list[Case]:
             ["-m", "pdfcut", "cut", "--help"],
             expect=0, stdout_has="--cut",
         ),
+        Case(
+            "batch-3files",
+            ["-m", "pdfcut", "batch", "samples/sample.pdf", "samples/extra.pdf",
+             "samples/rotated.pdf", "--template", "a4-2x2",
+             "-o", "out/smoke-batch"],
+            expect=0, stdout_has="成功 3",
+            out_file="out/smoke-batch/sample-cut.pdf", pages=2,
+        ),
+        Case(
+            "batch-merge",
+            ["-m", "pdfcut", "batch", "samples/sample.pdf", "samples/extra.pdf",
+             "--template", "a4-2x2", "--merge", "-o", "out/smoke-batch-merge"],
+            expect=0, stdout_has="合并输出",
+            out_file="out/smoke-batch-merge/merged-cut.pdf", pages=3,
+        ),
+        Case(
+            "batch-partial-failure",
+            ["-m", "pdfcut", "batch", "samples/sample.pdf", "samples/locked.pdf",
+             "out/does-not-exist.pdf", "--template", "a4-2x2",
+             "-o", "out/smoke-batch-partial"],
+            expect=0, stdout_has="失败 2",
+            out_file="out/smoke-batch-partial/sample-cut.pdf", pages=2,
+        ),
+        Case(
+            "cut-template",
+            ["-m", "pdfcut", "cut", "samples/sample.pdf", "--template", "a4-2x2",
+             "-o", "out/smoke-cut-tpl.pdf"],
+            expect=0, out_file="out/smoke-cut-tpl.pdf", pages=2,
+        ),
+        Case(
+            "cut-template-override",
+            ["-m", "pdfcut", "cut", "samples/sample.pdf", "--template", "a4-3x3",
+             "--cut", "2x2", "--layout", "3x3", "-o", "out/smoke-cut-tpl2.pdf"],
+            expect=0, out_file="out/smoke-cut-tpl2.pdf", pages=1,
+        ),
+        Case(
+            "error-template-missing",
+            ["-m", "pdfcut", "cut", "samples/sample.pdf", "--template", "no-such-template",
+             "-o", "out/smoke-badtpl.pdf"],
+            expect=2, stderr_has="找不到模板",
+        ),
     ]
 
 
@@ -229,6 +271,8 @@ def main() -> int:
         only = sys.argv[sys.argv.index("-k") + 1]
 
     os.makedirs(OUT, exist_ok=True)
+    for stale in ("out/smoke-batch", "out/smoke-batch-merge", "out/smoke-batch-partial"):
+        shutil.rmtree(os.path.join(ROOT, stale), ignore_errors=True)
     subprocess.run([sys.executable, "tests/make_sample.py"], cwd=ROOT, check=True, env=ENV)
     make_locked_pdf(os.path.join(SAMPLES, "locked.pdf"))
     make_bad_json(os.path.join(OUT, "bad.json"))

@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "name": "a4-3x3",
+  "paper": "A4",
+  "rows": 3,
+  "cols": 3,
+  "margin": 20,
+  "gap": 6,
+  "trim": false,
+  "snap": true,
+  "cut": "3x3"
+}

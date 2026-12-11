@@ -7,7 +7,7 @@ import shutil
 import tempfile
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QAction, QIcon, QKeySequence, QPixmap
+from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -49,6 +49,9 @@ from ..engine import (
     save_document,
 )
 from ..geometry import Grid, ParameterError
+from ..model import Plan
+from ..templates import list_templates, save_template, user_dir
+from .batch_dialog import BatchDialog
 from .canvas import PageView
 from .export import build_grid, build_plan, export_pdf
 from .layout_preview import LayoutPreviewDialog
@@ -65,33 +68,83 @@ from .state import (
 )
 from .thumbs import fragment_pixmap, page_pixmap
 
-APP_VERSION = "1.7.0"
-WINDOW_TITLE = "pdfcut V1.7"
+APP_VERSION = "1.8.0"
+WINDOW_TITLE = "pdfcut V1.8"
 
 HINT_TEXT = "打开 PDF（Ctrl+O 或拖入窗口）后，在页面上拖动框选片段"
 
 
 class PageListWidget(QListWidget):
-    """输出页列表：拖动排序时只发信号，由 store 统一移动。"""
+    """输出页列表：拖动排序时只发信号，由 store 统一移动；自绘插入指示线。"""
 
     pageMoveRequested = Signal(int, int)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._drag_row = -1
+        self._drop_row = -1
+        self._drop_after = False
+        self._dragging = False
 
     def startDrag(self, actions) -> None:  # noqa: N802 - Qt 接口
         self._drag_row = self.currentRow()
+        self._dragging = True
+        self._drop_row = -1
         super().startDrag(actions)
 
-    def dropEvent(self, event) -> None:  # noqa: N802 - Qt 接口
-        target = self.indexAt(event.position().toPoint()).row()
-        if target < 0:
-            target = self.count() - 1
+    def dragMoveEvent(self, event) -> None:  # noqa: N802
+        super().dragMoveEvent(event)
+        pos = event.position().toPoint()
+        index = self.indexAt(pos)
+        if index.isValid():
+            rect = self.visualRect(index)
+            self._drop_row = index.row()
+            self._drop_after = pos.y() > rect.center().y()
+        else:
+            self._drop_row = self.count()
+            self._drop_after = True
+        self.viewport().update()
+
+    def dragLeaveEvent(self, event) -> None:  # noqa: N802
+        self._dragging = False
+        self._drop_row = -1
+        self.viewport().update()
+        super().dragLeaveEvent(event)
+
+    def dropEvent(self, event) -> None:  # noqa: N802
         source = self._drag_row if self._drag_row >= 0 else self.currentRow()
+        if self._drop_row >= self.count():
+            target = self.count() - 1
+        elif self._drop_row >= 0:
+            target = self._drop_row + (1 if self._drop_after else 0)
+            target = min(target, self.count() - 1)
+        else:
+            target = self.count() - 1
+        if target > source:
+            target -= 1
+        self._dragging = False
+        self._drop_row = -1
+        self.viewport().update()
         event.ignore()
         if source >= 0 and target >= 0 and source != target:
             self.pageMoveRequested.emit(source, target)
+
+    def paintEvent(self, event) -> None:  # noqa: N802
+        super().paintEvent(event)
+        if not self._dragging or self._drop_row < 0:
+            return
+        painter = QPainter(self.viewport())
+        pen = QPen(QColor("#2563eb"))
+        pen.setWidth(3)
+        painter.setPen(pen)
+        if self._drop_row >= self.count():
+            y = self.viewport().height() - 2
+            left, right = 4, self.viewport().width() - 4
+        else:
+            rect = self.visualRect(self.model().index(self._drop_row, 0))
+            y = rect.bottom() + 1 if self._drop_after else rect.top() - 1
+            left, right = rect.left(), rect.right()
+        painter.drawLine(left, y, right, y)
 
 
 class PageTreeWidget(QTreeWidget):
@@ -227,8 +280,12 @@ class MainWindow(QMainWindow):
 
         self._next_uid = 1
         self._owned_sources: list[SourceDoc] = []   # 打开过的文档（关闭工作区时统一释放）
-        self._history: list[tuple[tuple[DocumentItem, ...], StoreSnapshot]] = []
+        self._history: list[tuple[tuple[DocumentItem, ...], StoreSnapshot, tuple]] = []
         self._suppress_dirty = False
+        self._default_trim = False
+        self._templates = []
+        self._page_thumb_cache: dict[tuple, QPixmap] = {}
+        self._page_thumb_render_count = 0
 
         self._layout_grid: Grid | None = None
         self._page_thumb_cache: dict[tuple[int, int], QPixmap] = {}
@@ -248,6 +305,7 @@ class MainWindow(QMainWindow):
         self._update_status()
         self.canvas.show_hint(HINT_TEXT)
         self._refresh_page_panel()
+        self._refresh_templates()
 
     # ------------------------------------------------------------------ 构建
 
@@ -257,6 +315,8 @@ class MainWindow(QMainWindow):
 
         self.act_open_project = QAction("打开工程…", self)
         self.act_open_project.setShortcut(QKeySequence("Ctrl+Shift+O"))
+        self.act_batch = QAction("批量处理…", self)
+        self.act_batch.setShortcut(QKeySequence("Ctrl+B"))
         self.act_save_project = QAction("保存工程", self)
         self.act_save_project.setShortcut(QKeySequence.StandardKey.Save)
         self.act_save_project_as = QAction("工程另存为…", self)
@@ -290,6 +350,7 @@ class MainWindow(QMainWindow):
 
         file_menu = menubar.addMenu("文件")
         file_menu.addAction(self.act_open)
+        file_menu.addAction(self.act_batch)
         file_menu.addAction(self.act_open_project)
         file_menu.addSeparator()
         file_menu.addAction(self.act_save_project)
@@ -317,6 +378,7 @@ class MainWindow(QMainWindow):
         toolbar.setMovable(False)
         toolbar.setIconSize(QSize(16, 16))
         toolbar.addAction(self.act_open)
+        toolbar.addAction(self.act_batch)
         toolbar.addAction(self.act_open_project)
         toolbar.addAction(self.act_save_project)
         toolbar.addSeparator()
@@ -484,6 +546,16 @@ class MainWindow(QMainWindow):
         layout_group = QGroupBox("版式")
         form = QFormLayout(layout_group)
         form.setContentsMargins(10, 8, 10, 8)
+
+        template_row = QHBoxLayout()
+        self.template_combo = QComboBox()
+        self.template_combo.setToolTip("选择模板立即应用纸张/网格/边距/间距/吸附")
+        self.btn_save_template = QPushButton("另存为模板…")
+        self.btn_save_template.setFixedHeight(26)
+        template_row.addWidget(self.template_combo, 1)
+        template_row.addWidget(self.btn_save_template)
+        form.addRow("模板", template_row)
+
         self.paper_combo = QComboBox()
         for name in ("A4", "A3", "A5", "B5", "Letter", "Legal"):
             self.paper_combo.addItem(name)
@@ -580,6 +652,7 @@ class MainWindow(QMainWindow):
         self._cell_timer.setSingleShot(True)
         self._cell_timer.timeout.connect(self._commit_cell_spins)
         self.act_open.triggered.connect(self.open_files_dialog)
+        self.act_batch.triggered.connect(self.open_batch_dialog)
         self.act_open_project.triggered.connect(self.open_project_dialog)
         self.act_save_project.triggered.connect(self.save_project_dialog)
         self.act_save_project_as.triggered.connect(lambda: self.save_project_dialog(force_new=True))
@@ -638,6 +711,9 @@ class MainWindow(QMainWindow):
 
         self.btn_preview.clicked.connect(self.preview_layout)
         self.btn_export.clicked.connect(self.export_dialog)
+
+        self.btn_save_template.clicked.connect(self.save_template_dialog)
+        self.template_combo.activated.connect(self._on_template_activated)
 
         self.page_list.pageMoveRequested.connect(self._move_output_page_to)
         self.page_list.customContextMenuRequested.connect(self._page_menu)
@@ -823,6 +899,7 @@ class MainWindow(QMainWindow):
         to_order = max(0, min(to_order, len(doc.pages) - 1))
         if from_order == to_order:
             return
+        self._push_history()
         page = doc.pages.pop(from_order)
         doc.pages.insert(to_order, page)
         self._rebuild_tree()
@@ -901,6 +978,8 @@ class MainWindow(QMainWindow):
             self._history.pop()
             self.statusBar().showMessage("框选区域太小，已忽略", 3000)
             return
+        if self._default_trim:
+            self.store.set_trim(len(self.store) - 1, True)
         self.statusBar().showMessage(
             f"已添加片段 {len(self.store)}：{fragment.size_text()}", 3000
         )
@@ -1284,31 +1363,66 @@ class MainWindow(QMainWindow):
     def _current_page_row(self) -> int:
         return self.page_list.currentRow()
 
-    def _render_page_thumbs(self) -> list:
-        """用当前页面列表生成整份临时 PDF，再渲染每页缩略图。"""
-        if not self.store.pages or self._layout_grid is None:
-            return []
+    def _page_signature(self, page) -> tuple:
+        """页面内容签名：只随版式、格位与片段属性变化。"""
+        grid = self._layout_grid
+        if grid is None:
+            return ()
+        by_uid = {f.uid: f for f in self.store.fragments}
+        cells = []
+        for (row, col) in sorted(page.cells):
+            fragment = by_uid.get(page.cells[(row, col)])
+            if fragment is None:
+                cells.append((row, col, None))
+                continue
+            doc = self._doc_by_uid(fragment.page.doc_uid)
+            cells.append(
+                (
+                    row,
+                    col,
+                    os.path.normcase(doc.path) if doc is not None else "",
+                    fragment.page.page_index,
+                    tuple(round(v, 2) for v in fragment.clip),
+                    fragment.rotate % 360,
+                    fragment.trim,
+                )
+            )
+        return (
+            grid.paper_name,
+            round(grid.paper_w, 2),
+            round(grid.paper_h, 2),
+            grid.rows,
+            grid.cols,
+            round(grid.margin, 2),
+            round(grid.gap, 2),
+            tuple(cells),
+        )
+
+    def _render_page_thumb(self, plan, page_index: int) -> QPixmap:
+        """只渲染单页（临时 PDF），用于缩略图缓存未命中时。"""
+        if not (0 <= page_index < len(plan.pages)):
+            return QPixmap()
+        tmpdir = tempfile.mkdtemp(prefix="pdfcut-pagethumb-")
         try:
-            plan, _conflicts = self._plan_and_conflicts()
-            tmpdir = tempfile.mkdtemp(prefix="pdfcut-pages-")
+            pdf = os.path.join(tmpdir, "page.pdf")
+            single = Plan(
+                grid=plan.grid,
+                pages=[plan.pages[page_index]],
+                source_paths=plan.source_paths,
+            )
+            doc = compose(single, [d.source for d in self.documents])
             try:
-                pdf = os.path.join(tmpdir, "pages.pdf")
-                doc = compose(plan, [d.source for d in self.documents])
-                try:
-                    save_document(doc, pdf)
-                    count = doc.page_count
-                finally:
-                    doc.close()
-                thumbs = []
-                for index in range(min(count, len(self.store.pages))):
-                    png = os.path.join(tmpdir, f"p{index}.png")
-                    render_preview(pdf, png, [index + 1], dpi=40)
-                    thumbs.append(QPixmap(png))
-                return thumbs
+                save_document(doc, pdf)
             finally:
-                shutil.rmtree(tmpdir, ignore_errors=True)
+                doc.close()
+            png = os.path.join(tmpdir, "page.png")
+            render_preview(pdf, png, [1], dpi=40)
+            self._page_thumb_render_count += 1
+            return QPixmap(png)
         except Exception:  # noqa: BLE001 - 缩略图失败不影响功能
-            return []
+            return QPixmap()
+        finally:
+            shutil.rmtree(tmpdir, ignore_errors=True)
 
     def _refresh_page_panel(self, select: int | None = None) -> None:
         if not hasattr(self, "page_list"):
@@ -1316,7 +1430,24 @@ class MainWindow(QMainWindow):
         row = self.page_list.currentRow() if select is None else select
         if self.store.pages and row < 0:
             row = 0
-        thumbs = self._render_page_thumbs()
+
+        thumbs: list = []
+        plan = None
+        if self.store.pages and self._layout_grid is not None:
+            try:
+                plan, _conflicts = self._plan_and_conflicts()
+            except Exception:  # noqa: BLE001
+                plan = None
+            for index, page in enumerate(self.store.pages):
+                signature = self._page_signature(page)
+                pix = self._page_thumb_cache.get(signature)
+                if pix is None and plan is not None:
+                    pix = self._render_page_thumb(plan, index)
+                    if len(self._page_thumb_cache) > 200:
+                        self._page_thumb_cache.clear()
+                    self._page_thumb_cache[signature] = pix
+                thumbs.append(pix if pix is not None else QPixmap())
+
         self.page_list.blockSignals(True)
         try:
             self.page_list.clear()
@@ -1456,8 +1587,20 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ 撤销
 
+    def _pages_order(self) -> tuple:
+        return tuple((doc.uid, tuple(doc.pages)) for doc in self.documents)
+
+    def _restore_pages_order(self, order) -> None:
+        by_uid = {doc.uid: doc for doc in self.documents}
+        for uid, pages in order:
+            doc = by_uid.get(uid)
+            if doc is not None:
+                doc.pages = list(pages)
+
     def _push_history(self) -> None:
-        self._history.append((tuple(self.documents), self.store.snapshot()))
+        self._history.append(
+            (tuple(self.documents), self.store.snapshot(), self._pages_order())
+        )
         if len(self._history) > self.MAX_UNDO:
             self._history.pop(0)
 
@@ -1468,8 +1611,9 @@ class MainWindow(QMainWindow):
         if not self._history:
             self.statusBar().showMessage("没有可撤销的操作", 3000)
             return
-        docs, snapshot = self._history.pop()
+        docs, snapshot, pages_order = self._history.pop()
         self.documents = list(docs)
+        self._restore_pages_order(pages_order)
         self._suppress_dirty = True
         try:
             self.store.restore(snapshot)
@@ -1589,6 +1733,89 @@ class MainWindow(QMainWindow):
             self.conflict_label.setVisible(True)
         else:
             self.conflict_label.setVisible(False)
+
+    # ------------------------------------------------------------------ 模板/批量
+
+    def _refresh_templates(self) -> None:
+        self._templates = list_templates()
+        self.template_combo.blockSignals(True)
+        try:
+            self.template_combo.clear()
+            self.template_combo.addItem("（当前版式）", None)
+            for index, template in enumerate(self._templates):
+                self.template_combo.addItem(template.name, index)
+        finally:
+            self.template_combo.blockSignals(False)
+
+    def _on_template_activated(self, combo_index: int) -> None:
+        data = self.template_combo.itemData(combo_index)
+        if data is None or not (0 <= data < len(self._templates)):
+            return
+        template = self._templates[data]
+        self.apply_layout(template.paper, template.rows, template.cols, template.margin, template.gap)
+        self.act_snap.setChecked(template.snap)
+        self._default_trim = template.trim
+        self.statusBar().showMessage(
+            f"已应用模板 {template.name}（{template.paper} "
+            f"{template.rows}×{template.cols}）",
+            5000,
+        )
+
+    def save_template_dialog(self) -> None:
+        grid = self._current_grid()
+        if grid is None:
+            QMessageBox.warning(
+                self, "版式参数不合法", self.warn_label.text() or "请检查版式设置"
+            )
+            return
+        default = os.path.join(user_dir(), "自定义.json")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "另存为模板", default, "模板 (*.json)"
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".json"):
+            path += ".json"
+        try:
+            saved = save_template(
+                path,
+                name=os.path.splitext(os.path.basename(path))[0],
+                paper=grid.paper_name,
+                rows=grid.rows,
+                cols=grid.cols,
+                margin=grid.margin,
+                gap=grid.gap,
+                trim=self._default_trim,
+                snap=self.act_snap.isChecked(),
+                cut=f"{grid.rows}x{grid.cols}",
+            )
+        except ParameterError as exc:
+            QMessageBox.critical(self, "保存模板失败", str(exc))
+            return
+        self._refresh_templates()
+        target = os.path.normcase(os.path.abspath(saved))
+        for combo_index in range(self.template_combo.count()):
+            data = self.template_combo.itemData(combo_index)
+            if data is None:
+                continue
+            if os.path.normcase(os.path.abspath(self._templates[data].path)) == target:
+                self.template_combo.blockSignals(True)
+                self.template_combo.setCurrentIndex(combo_index)
+                self.template_combo.blockSignals(False)
+                break
+        self.statusBar().showMessage(f"模板已保存：{saved}", 6000)
+
+    def open_batch_dialog(self) -> None:
+        grid = self._current_grid()
+        if grid is None:
+            QMessageBox.warning(
+                self, "版式参数不合法", self.warn_label.text() or "请检查版式设置"
+            )
+            return
+        dialog = BatchDialog(
+            self._templates, grid, (grid.rows, grid.cols), self
+        )
+        dialog.exec()
 
     # ------------------------------------------------------------------ 工程
 

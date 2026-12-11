@@ -7,6 +7,7 @@ import os
 import sys
 
 from . import __version__
+from .batch import run_batch
 from .engine import (
     PdfCutError,
     Reporter,
@@ -26,6 +27,7 @@ from .planning import (
     plan_to_dict,
 )
 from .model import Plan
+from .templates import list_templates, load_template
 
 EXAMPLES = """示例:
   # 把 sample.pdf 每页切成 2x2，再按 2x2 排到 A4 上
@@ -81,7 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
     cut.add_argument(
         "--cut",
         metavar="RxC",
-        help="把每个源页均分成 R 行 x C 列，例如 2x2、1x3",
+        help="把每个源页均分成 R 行 x C 列，例如 2x2、1x3（--template 时默认取模板 cut）",
+    )
+    cut.add_argument(
+        "--template",
+        metavar="NAME|PATH",
+        help="版式模板名（内置 templates/）或 JSON 路径；命令行参数优先于模板",
     )
     cut.add_argument(
         "--layout",
@@ -132,11 +139,30 @@ def build_parser() -> argparse.ArgumentParser:
 
     gui = sub.add_parser(
         "gui",
-        help="启动图形界面（V1.7：框选编辑 + 输出页管理 + 工程 + 拼版预览）",
+        help="启动图形界面（V1.8：模板 + 批量 + 输出页管理）",
         description="打开图形界面。可附带文件路径，启动后直接加载。",
     )
     gui.add_argument("inputs", nargs="*", help="可选：启动时打开的 PDF")
     gui.set_defaults(func=cmd_gui)
+
+    batch = sub.add_parser(
+        "batch",
+        help="批量切割并排版（每个文件输出 <原名>-cut.pdf）",
+        description="对多个 PDF 逐页切割并按版式排版；单个文件失败不中断。",
+        epilog=EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    batch.add_argument("inputs", nargs="+", help="输入 PDF（可多个）")
+    batch.add_argument("-o", "--output-dir", required=True, help="输出目录")
+    batch.add_argument("--template", metavar="NAME|PATH", help="版式模板名或路径")
+    batch.add_argument("--cut", metavar="RxC", help="切割网格，默认取模板 cut")
+    batch.add_argument("--layout", metavar="RxC", help="输出网格，默认取模板 rows×cols")
+    batch.add_argument("--paper", default=None, help="覆盖模板纸张")
+    batch.add_argument("--margin", default=None, help="覆盖模板边距")
+    batch.add_argument("--gap", default=None, help="覆盖模板间距")
+    batch.add_argument("--merge", action="store_true", help="合并为一个 PDF（merged-cut.pdf）")
+    _add_common(batch)
+    batch.set_defaults(func=cmd_batch)
 
     return parser
 
@@ -218,9 +244,11 @@ def cmd_cut(args: argparse.Namespace) -> int:
             "没有输入文件：请给出 PDF 路径，或改用 --json 指定布局文件"
         )
 
-    if args.json is None and not args.cut:
+    template = load_template(args.template) if args.template else None
+
+    if args.json is None and not args.cut and template is None:
         raise ParameterError(
-            "缺少 --cut（例如 --cut 2x2），或改用 --json 提供自定义裁剪"
+            "缺少 --cut（例如 --cut 2x2），或改用 --template / --json 提供参数"
         )
     if args.output is None and not args.dry_run:
         raise ParameterError("缺少 -o/--output（输出 PDF 路径；--dry-run 时可省略）")
@@ -230,8 +258,16 @@ def cmd_cut(args: argparse.Namespace) -> int:
     cut_rows = cut_cols = 0
     layout_rows = layout_cols = 0
     if args.json is None:
-        cut_rows, cut_cols = parse_grid(args.cut, "--cut")
-        layout_rows, layout_cols = parse_grid(args.layout or "2x2", "--layout")
+        if args.cut:
+            cut_rows, cut_cols = parse_grid(args.cut, "--cut")
+        else:
+            cut_rows, cut_cols = template.cut  # type: ignore[union-attr]
+        if args.layout:
+            layout_rows, layout_cols = parse_grid(args.layout, "--layout")
+        elif template is not None:
+            layout_rows, layout_cols = template.rows, template.cols
+        else:
+            layout_rows, layout_cols = 2, 2
 
     rotation = "skip" if args.skip_rotated else ("raw" if args.no_normalize_rotation else "normalize")
 
@@ -261,7 +297,7 @@ def cmd_cut(args: argparse.Namespace) -> int:
                 warn=rep.warn,
             )
         else:
-            grid = _grid_from_args(args, layout_rows, layout_cols)
+            grid = _grid_from_args(args, layout_rows, layout_cols, template)
             plan = plan_from_cut(
                 infos, grid, cut_rows, cut_cols, args.scale, warn=rep.warn
             )
@@ -301,21 +337,83 @@ def cmd_cut(args: argparse.Namespace) -> int:
         close_sources(sources)
 
 
-def _grid_from_args(args: argparse.Namespace, rows: int, cols: int):
+def _grid_from_args(args: argparse.Namespace, rows: int, cols: int, template=None):
     from .geometry import Grid, parse_dimension, resolve_paper
 
-    name, w, h = resolve_paper(args.paper or "A4")
+    paper = args.paper or (template.paper if template is not None else "A4")
+    margin = (
+        args.margin
+        if args.margin is not None
+        else (template.margin if template is not None else 24)
+    )
+    gap = (
+        args.gap
+        if args.gap is not None
+        else (template.gap if template is not None else 8)
+    )
+    name, w, h = resolve_paper(paper)
     grid = Grid(
         paper_name=name,
         paper_w=w,
         paper_h=h,
-        margin=parse_dimension(args.margin if args.margin is not None else 24, "--margin"),
-        gap=parse_dimension(args.gap if args.gap is not None else 8, "--gap"),
+        margin=parse_dimension(margin, "--margin"),
+        gap=parse_dimension(gap, "--gap"),
         rows=rows,
         cols=cols,
     )
     grid.validate()
     return grid
+
+
+def cmd_batch(args: argparse.Namespace) -> int:
+    """批量切割：逐文件输出 <原名>-cut.pdf，或 --merge 输出一个合并文件。"""
+    rep = Reporter(quiet=args.quiet, verbose=args.verbose)
+    template = load_template(args.template) if args.template else None
+
+    if args.cut:
+        cut_rows, cut_cols = parse_grid(args.cut, "--cut")
+    elif template is not None:
+        cut_rows, cut_cols = template.cut
+    else:
+        raise ParameterError(
+            "batch 需要 --cut 或 --template（例如 --template a4-2x2）"
+        )
+
+    if args.layout:
+        layout_rows, layout_cols = parse_grid(args.layout, "--layout")
+    elif template is not None:
+        layout_rows, layout_cols = template.rows, template.cols
+    else:
+        layout_rows, layout_cols = cut_rows, cut_cols
+
+    grid = _grid_from_args(args, layout_rows, layout_cols, template)
+
+    result = run_batch(
+        list(args.inputs),
+        args.output_dir,
+        grid,
+        cut_rows,
+        cut_cols,
+        merge=args.merge,
+    )
+
+    rep.note(
+        f"批量：{result.summary()}；切割 {cut_rows}x{cut_cols}，布局 {grid.describe()}"
+    )
+    for item in result.items:
+        if item.ok:
+            rep.note(
+                f"  [OK]   {item.input_path} → {os.path.abspath(item.output_path)}"
+                f"（{item.pages} 页，{item.fragments} 片段）"
+            )
+        else:
+            rep.note(f"  [FAIL] {item.input_path}：{item.error}")
+    if result.merged_path:
+        rep.note(
+            f"合并输出：{os.path.abspath(result.merged_path)}"
+            f"（{result.merged_pages} 页）"
+        )
+    return 0 if result.succeeded else 1
 
 
 def _report_plan(plan: Plan, sources, rep: Reporter, args: argparse.Namespace) -> None:

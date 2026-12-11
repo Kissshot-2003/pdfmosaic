@@ -178,7 +178,7 @@ def main() -> int:
     check(len(win.documents) == 2, "加载 2 个文件", f"实际 {len(win.documents)}")
     pages_total = sum(len(d.pages) for d in win.documents)
     check(pages_total == 3, "可用页数 3", f"实际 {pages_total}")
-    check(win.windowTitle().startswith("pdfcut V1.7"), "窗口标题", win.windowTitle())
+    check(win.windowTitle().startswith("pdfcut V1.8"), "窗口标题", win.windowTitle())
 
     # 2) 框选 3 个片段
     page = win.documents[0].pages[0]
@@ -555,7 +555,7 @@ def main() -> int:
     )
     check(layout_after == layout_before, "版式恢复", str(layout_after))
     check(
-        win.windowTitle().startswith("pdfcut V1.7 — 工程 gui-smoke.pdfcut"),
+        win.windowTitle().startswith("pdfcut V1.8 — 工程 gui-smoke.pdfcut"),
         "标题显示工程文件名",
         win.windowTitle(),
     )
@@ -823,6 +823,116 @@ def main() -> int:
         "schema 1 旧工程自动推导页面",
         f"{win.store.page_count} 页 / {len(win.store)} 片段",
     )
+
+    # 21) 页面板缩略图缓存：未变化不重渲染，修改一页只渲染该页
+    win.load_project(project_path)
+    app.processEvents()
+    win._page_thumb_cache.clear()
+    win._page_thumb_render_count = 0
+    win._refresh_page_panel()
+    base = win._page_thumb_render_count
+    check(base == 1, "首次渲染 1 页缩略图", str(base))
+    win._refresh_page_panel()
+    check(win._page_thumb_render_count == base, "页面未变化不重渲染")
+    win.page_list.setCurrentRow(0)
+    win._duplicate_page_after_current()
+    app.processEvents()
+    check(
+        win._page_thumb_render_count == base,
+        "复制页复用相同内容缓存（不重渲染）",
+        f"{base} → {win._page_thumb_render_count}",
+    )
+    win._select_fragment(0)
+    win.rotate_selected()
+    app.processEvents()
+    check(
+        win._page_thumb_render_count == base + 1,
+        "修改一页只重渲染该页",
+        f"{base} → {win._page_thumb_render_count}",
+    )
+
+    # 22) 源页排序纳入撤销
+    doc_a = win.documents[0]
+    pages_before = [p.page_index for p in doc_a.pages]
+    win._on_source_page_moved(doc_a.uid, 0, 1)
+    app.processEvents()
+    check(
+        [p.page_index for p in doc_a.pages] != pages_before,
+        "源页排序改变顺序",
+        f"{pages_before} → {[p.page_index for p in doc_a.pages]}",
+    )
+    win.undo()
+    app.processEvents()
+    check([p.page_index for p in doc_a.pages] == pages_before, "撤销源页排序")
+
+    # 23) 模板：内置与应用、自定义读写
+    from pdfcut.templates import load_template, save_template  # noqa: PLC0415
+
+    names = {template.name for template in win._templates}
+    check(
+        {"a4-2x2", "a4-3x3", "a4-2x1", "a3-4x4", "a4-10up"} <= names,
+        "内置模板齐全",
+        ", ".join(sorted(names)),
+    )
+    idx3 = next(i for i, t in enumerate(win._templates) if t.name == "a4-3x3")
+    win.template_combo.setCurrentIndex(idx3 + 1)  # 0 是"（当前版式）"占位
+    win._on_template_activated(idx3 + 1)
+    app.processEvents()
+    check(
+        win.rows_spin.value() == 3 and win.cols_spin.value() == 3
+        and win._layout_grid is not None,
+        "应用 a4-3x3 立即重排",
+        win.cell_label.text(),
+    )
+    custom = os.path.join(OUT, "tmpl-custom.json")
+    save_template(
+        custom, name="tmpl-custom", paper="A4", rows=2, cols=1,
+        margin=30, gap=12, trim=True, snap=False, cut="2x1",
+    )
+    template = load_template(custom)
+    check(
+        template.rows == 2 and template.cols == 1 and template.margin == 30
+        and template.cut == (2, 1) and template.trim and not template.snap,
+        "自定义模板读写",
+        f"{template.rows}x{template.cols} cut={template.cut}",
+    )
+    win.apply_layout(template.paper, template.rows, template.cols, template.margin, template.gap)
+    app.processEvents()
+    check(
+        win.rows_spin.value() == 2 and win.cols_spin.value() == 1
+        and abs(win.margin_spin.value() - 30) < 0.01,
+        "应用自定义模板参数",
+    )
+
+    # 24) GUI 批量对话框（2 成功 / 2 失败）
+    from pdfcut.gui.batch_dialog import BatchDialog  # noqa: PLC0415
+
+    dialog = BatchDialog(win._templates, win._layout_grid, (2, 2), win)
+    dialog.add_paths(
+        [sample, extra, os.path.join(SAMPLES, "locked.pdf"), os.path.join(OUT, "nope.pdf")]
+    )
+    batch_dir = os.path.join(OUT, "gui-batch")
+    dialog.output_edit.setText(batch_dir)
+    for i in range(dialog.template_combo.count()):
+        if dialog.template_combo.itemText(i) == "a4-2x2":
+            dialog.template_combo.setCurrentIndex(i)
+            break
+    dialog.cut_edit.setText("2x2")
+    batch_result = dialog.run()
+    app.processEvents()
+    check(
+        batch_result is not None
+        and len(batch_result.succeeded) == 2
+        and len(batch_result.failed) == 2,
+        "GUI 批量：2 成功 / 2 失败",
+        batch_result.summary() if batch_result else "None",
+    )
+    check(
+        os.path.isfile(os.path.join(batch_dir, "sample-cut.pdf"))
+        and os.path.isfile(os.path.join(batch_dir, "extra-cut.pdf")),
+        "GUI 批量输出文件",
+    )
+    dialog.close()
 
     win.dirty = False
     win.close()

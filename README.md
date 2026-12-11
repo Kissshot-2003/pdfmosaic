@@ -1,4 +1,4 @@
-# pdfcut —— PDF 块级切割重组工具（V1.7）
+# pdfcut —— PDF 块级切割重组工具（V1.8）
 
 把 PDF 页面切成若干矩形块，再按网格重新排到新的纸张上，导出新的 PDF。
 **全程矢量复制，不栅格化**：文字仍可提取/搜索，线条仍是矢量路径，图片保持原始对象。
@@ -8,7 +8,8 @@
 - **V1.5（GUI）**：工程文件（`.pdfcut`）、移除文档（可撤销）、片段旋转、手动目标格、拼版预览；
 - **V1.6（GUI）**：**片段可拖动/8 手柄缩放**、方向键微调、**吸附**、**旋转后裁剪留白**、缺文件重新定位；
 - **V1.7（GUI）**：**显式输出页**——复制页、插入空白页、删除/排序、片段换页、源页拖动排序；
-  导出严格按页面列表，空白页导出为真正的空白纸张。
+- **V1.8（模板 + 批量）**：版式模板（内置 5 个）、GUI/CLI 批量切割、合并输出；页面缩略图缓存、
+  页面板拖动指示线、源页排序撤销。
 
 ```
 输入：A 页 + B 页           框选/切割               按 2x2 网格重排到 A4
@@ -86,14 +87,14 @@ python -m pdfcut info out\sample-2x2-A4.pdf
 
 完整验证数据见 [`docs/VERIFY.md`](docs/VERIFY.md)。
 
-## 4. 图形界面（V1.7）
+## 4. 图形界面（V1.8）
 
 ```powershell
 python -m pdfcut gui                          # 空白启动
 python -m pdfcut gui samples\sample.pdf samples\extra.pdf   # 直接加载
 ```
 
-![V1.7 主窗口](docs/gui-main.png)
+![V1.8 主窗口](docs/gui-main.png)
 
 ### 界面分区
 
@@ -101,35 +102,38 @@ python -m pdfcut gui samples\sample.pdf samples\extra.pdf   # 直接加载
 | --- | --- |
 | 左 | 文档 / 页面树：每个文件下列出可用页（96px 缩略图 + 尺寸），点击切页；拖动可排序；右键可移除整份文档 |
 | 中 | 页面画布：框选、选中片段（8 手柄）、拖动/缩放、滚轮缩放、空格平移 |
-| 右 | **Tab「片段」**：片段列表、上移/下移/删除/清空、旋转与目标格、x0/y0/x1/y1、裁剪留白；**Tab「页面」**：输出页缩略图与页面操作；下方为版式、预览与导出 |
+| 右 | **Tab「片段」**：片段列表、上移/下移/删除/清空、旋转与目标格、x0/y0/x1/y1、裁剪留白；**Tab「页面」**：输出页缩略图与页面操作；下方为版式（含模板）、预览与导出 |
 
 ![页面板](docs/gui-pages.png)
 
 ### 操作流程
 
 1. `打开 PDF…`（Ctrl+O）或把 PDF **拖进窗口**；多个文件按打开顺序拼接；
-2. 点左侧某页 → 中间显示该页；拖动左侧页项可调整源页顺序（片段仍绑定原页码）；
+2. 点左侧某页 → 中间显示该页；拖动左侧页项可调整源页顺序（片段仍绑定原页码，可 Ctrl+Z）；
 3. 在页面上**按住左键拖出矩形** → 松开即生成一个片段，自动追加到最后一页的第一个空格；
 4. 点击片段选中（蓝框 + 8 个手柄）：拖内部移动、拖边/角缩放；方向键 1pt、Shift+方向键 10pt 微调；
 5. 右侧 `x0/y0/x1/y1` 可直接输入数值（回车生效），非法值会被拒绝并提示；
 6. `吸附`（默认开，Ctrl+Shift+A）吸附到页面四边、中心线、其它片段的边与中心线；
 7. 选中片段后可 `旋转 90°`（R）、取消「自动填格」指定页内行/列（冲突时交换）、右键`移动到页…`；
 8. 旋转片段可勾选「旋转后裁剪留白」（内容包围盒 + 2pt），`应用到全部` 批量设置；
-9. **页面 Tab**：复制页 / 插入空白页 / 删除页 / 上移 / 下移；拖动缩略图排序；右键同功能；
-10. 选纸张、网格行列、边距、间距 —— 面板实时显示单元格尺寸、预计页数与页面数；
-11. `预览拼版`（Ctrl+P）→ 逐页查看，确认后导出；`导出 PDF`（Ctrl+E）→ 第 1 页预览与统计；
-12. `保存工程`（Ctrl+S）/`打开工程`（Ctrl+Shift+O）→ `.pdfcut`；缺文件时可逐个重新定位。
+9. **页面 Tab**：复制页 / 插入空白页 / 删除页 / 上移 / 下移；拖动缩略图排序（蓝色插入线）；右键同功能；
+10. **模板**：版式面板顶部下拉选择模板立即应用；`另存为模板…` 保存当前版式；
+11. **批量**：`文件 → 批量处理…`（Ctrl+B）选多个 PDF、输出目录、模板，可合并为一个文件；
+12. 选纸张、网格行列、边距、间距 —— 面板实时显示单元格尺寸、预计页数与页面数；
+13. `预览拼版`（Ctrl+P）→ 逐页查看，确认后导出；`导出 PDF`（Ctrl+E）→ 第 1 页预览与统计；
+14. `保存工程`（Ctrl+S）/`打开工程`（Ctrl+Shift+O）→ `.pdfcut`；缺文件时可逐个重新定位。
 
 ### 快捷键
 
 | 按键 | 功能 |
 | --- | --- |
 | `Ctrl+O` | 打开 PDF |
+| `Ctrl+B` | 批量处理 |
 | `Ctrl+Shift+O` | 打开工程（`.pdfcut`） |
 | `Ctrl+S` / `Ctrl+Shift+S` | 保存工程 / 工程另存为 |
 | `Ctrl+E` | 导出 PDF |
 | `Ctrl+P` | 预览拼版 |
-| `Ctrl+Z` | 撤销（片段增删/移动/缩放/旋转/目标格/裁剪/移除文档） |
+| `Ctrl+Z` | 撤销（片段增删/移动/缩放/旋转/目标格/裁剪/移除文档/页面操作/源页排序） |
 | `R` | 旋转选中片段 90° |
 | `Delete` / `Backspace` | 删除选中片段 |
 | `方向键` / `Shift+方向键` | 移动片段 1pt / 10pt |
@@ -138,6 +142,41 @@ python -m pdfcut gui samples\sample.pdf samples\extra.pdf   # 直接加载
 | `Ctrl+Shift+A` | 切换吸附 |
 | 拖动（画布） | 框选片段（小于 4pt 的拖动会被忽略） |
 | 拖动（左侧页 / 页面板） | 源页排序 / 输出页排序 |
+
+### 模板
+
+![批量处理](docs/gui-batch.png)
+
+内置模板（`templates/`）：
+
+| 名称 | 纸张 | 网格（行×列） | 切割默认 |
+| --- | --- | --- | --- |
+| `a4-2x2` | A4 | 2×2 | 2x2 |
+| `a4-3x3` | A4 | 3×3 | 3x3 |
+| `a4-2x1` | A4 | 2×1 | 2x1 |
+| `a3-4x4` | A3 | 4×4 | 4x4 |
+| `a4-10up` | A4 | 5×2（10 格） | 2x5 |
+
+模板是 JSON：
+
+```json
+{
+  "schemaVersion": 1, "name": "a4-2x2", "paper": "A4",
+  "rows": 2, "cols": 2, "margin": 24, "gap": 8,
+  "trim": false, "snap": true, "cut": "2x2"
+}
+```
+
+- `cut` 可选，缺省 = `rows × cols`；
+- `trim` / `snap` 作为 GUI 的默认值（`trim` 只影响新建片段）；
+- 用户模板保存在 `%APPDATA%\pdfcut\templates`；同名时用户模板覆盖内置。
+
+### 批量处理
+
+- 逐文件按「模板/参数」把每页切成 N×M 并排到新页，输出 `<原名>-cut.pdf`；同名文件自动加 `-2`；
+- 选项：合并为一个 PDF（`merged-cut.pdf`）、遇到加密/损坏时停止（默认跳过并继续）、完成后打开输出目录；
+- 单个文件失败不中断；汇总列出成功/失败与原因；
+- 批量在 UI 线程同步执行，文件很多时窗口会短暂无响应。
 
 ### 输出页规则
 
@@ -248,7 +287,8 @@ python -m pdfcut cut [输入PDF ...] [选项] -o 输出.pdf
 | `--margin` | 页边距，四边相同；`24`（pt）/`10mm`/`1cm`/`0.4in`；默认 24pt |
 | `--gap` | 单元格间距；同上单位；默认 8pt |
 | `--scale` | 片段默认缩放：`fit`（等比居中，默认）/`stretch`（拉伸填满） |
-| `--json PATH` | 使用 JSON 布局文件（见 §5） |
+| `--json PATH` | 使用 JSON 布局文件（见 §6） |
+| `--template NAME\|PATH` | 版式模板名（内置 `templates/`）或 JSON 路径；命令行参数优先于模板 |
 | `--skip-rotated` | 跳过 `rotation != 0` 的页并提示 |
 | `--no-normalize-rotation` | 不归一化旋转页（排查用，可能错位） |
 | `--dry-run` | 只打印规划，不写 PDF |
@@ -257,14 +297,37 @@ python -m pdfcut cut [输入PDF ...] [选项] -o 输出.pdf
 | `--dpi N` | 预览分辨率，默认 96 |
 | `-v / -q` | 输出规划细节 / 只输出错误 |
 
-### 5.2 `preview`：PDF 页面转 PNG
+### 5.2 `batch`：批量切割并排版
+
+```
+python -m pdfcut batch a.pdf b.pdf --template a4-2x2 -o outdir
+python -m pdfcut batch a.pdf b.pdf --template a4-2x2 --merge -o outdir
+python -m pdfcut batch a.pdf --cut 2x2 --layout 3x3 --paper A4 -o outdir
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `inputs...` | 输入 PDF（可多个，按顺序处理） |
+| `-o, --output-dir` | 输出目录（必填，不存在会创建） |
+| `--template NAME\|PATH` | 版式模板；提供时纸张/网格/边距/间距/切割默认取模板 |
+| `--cut RxC` | 覆盖切割网格（默认取模板 `cut`） |
+| `--layout RxC` | 覆盖输出网格（默认取模板 `rows×cols`） |
+| `--paper/--margin/--gap` | 覆盖模板对应值 |
+| `--merge` | 合并为一个 `merged-cut.pdf`（默认每个文件输出 `<原名>-cut.pdf`） |
+| `-q/-v` | 只输出错误 / 输出更多细节 |
+
+- 单个文件不存在、加密或损坏 → 记入失败列表，**不中断整批**；
+- 有成功即退出码 0，全部失败为 1；
+- 输出重名时自动追加 `-2`、`-3`。
+
+### 5.3 `preview`：PDF 页面转 PNG
 
 ```
 python -m pdfcut preview out.pdf -o preview.png --pages 1 --dpi 110
 python -m pdfcut preview out.pdf -o preview.png --pages 1,3-4
 ```
 
-### 5.3 `info`：查看 PDF 概况
+### 5.4 `info`：查看 PDF 概况
 
 ```
 python -m pdfcut info out.pdf
@@ -272,13 +335,13 @@ python -m pdfcut info out.pdf
 
 输出每页尺寸、`rotation`、可提取文字数、图片数、矢量路径数，以及每页开头文字。
 
-### 5.4 退出码
+### 5.5 退出码
 
 | 码 | 含义 |
 | --- | --- |
-| 0 | 成功 |
-| 1 | 处理失败（文件不存在/损坏/加密/写入失败等），stderr 有中文原因 |
-| 2 | 参数错误（`--cut` 缺失、纸张未知、边距过大、单元格太小、JSON 语法错误等） |
+| 0 | 成功（批量时至少一个文件成功） |
+| 1 | 处理失败（文件不存在/损坏/加密/写入失败，或批量全部失败），stderr 有中文原因 |
+| 2 | 参数错误（`--cut` 缺失、模板不存在、纸张未知、边距过大、单元格太小、JSON 语法错误等） |
 
 ## 6. JSON 布局文件
 
@@ -367,9 +430,11 @@ pdf-cut-layout/
 │  ├─ model.py               Fragment / Plan 数据模型
 │  ├─ planning.py            均分切割、JSON 解析、分页填充
 │  ├─ engine.py              打开/归一化源文档、组装输出、自检、预览
-│  └─ gui/                   V1.7 图形界面（只做交互，导出复用上面五个模块）
+│  ├─ templates.py           版式模板加载/保存（内置 + 用户目录）
+│  ├─ batch.py               批量切割核心（逐文件、合并、失败不中断）
+│  └─ gui/                   V1.8 图形界面（只做交互，导出复用上面模块）
 │     ├─ app.py              QApplication / 主窗口生命周期、中文字体
-│     ├─ mainwindow.py       三栏布局、片段/页面两个 Tab、菜单、工程、导出
+│     ├─ mainwindow.py       三栏布局、片段/页面两个 Tab、模板、批量入口、工程、导出
 │     ├─ canvas.py           PageView + FragmentItem：框选、选中、8 手柄缩放、拖动、缩放/平移
 │     ├─ snap.py             吸附参考线与阈值换算（纯函数）
 │     ├─ content.py          内容包围盒 → effective_clip（裁剪留白，带缓存）
@@ -378,8 +443,10 @@ pdf-cut-layout/
 │     ├─ export.py           显式页面 → Plan（保留空白页）→ engine 导出；旧工程页面推导
 │     ├─ project.py          .pdfcut 工程文件 JSON 读写与校验（schema 2）
 │     ├─ relocate.py         缺文件重新定位对话框与同名匹配
+│     ├─ batch_dialog.py     批量处理对话框（文件/模板/进度/汇总）
 │     ├─ layout_preview.py   拼版预览对话框（临时 PDF 逐页缩略图）
 │     └─ preview.py          导出后第 1 页预览对话框
+├─ templates/                内置版式模板（a4-2x2 / a4-3x3 / a4-2x1 / a3-4x4 / a4-10up）
 ├─ docs/
 │  ├─ PLAN.md                数据模型、坐标系统、旋转页、限制、路线、风险（V0 设计）
 │  ├─ V1-PLAN.md             GUI 布局、交互、状态模型、与 V0 接口（V1 设计）
@@ -388,8 +455,10 @@ pdf-cut-layout/
 │  ├─ VERIFY-V1.5.md         V1.5 实测记录（工程往返/旋转/预览/缺文件）
 │  ├─ VERIFY-V1.6.md         V1.6 实测记录（编辑/吸附/裁剪留白/重定位）
 │  ├─ VERIFY-V1.7.md         V1.7 实测记录（输出页管理/换页/排序/迁移）
-│  ├─ gui-main.png           V1.7 主窗口截图（片段 Tab）
+│  ├─ VERIFY-V1.8.md         V1.8 实测记录（模板/批量/缩略图缓存/插入线）
+│  ├─ gui-main.png           V1.8 主窗口截图（模板行/批量按钮）
 │  ├─ gui-pages.png          页面板截图（复制/空白/排序）
+│  ├─ gui-batch.png          批量处理对话框截图
 │  └─ gui-preview.png        拼版预览对话框截图
 ├─ samples/                  测试 PDF 与 JSON 示例
 │  ├─ sample.pdf             2 页 A4：中文/矩形/线条/图片，四象限标记
@@ -401,16 +470,16 @@ pdf-cut-layout/
 ├─ tests/
 │  ├─ make_sample.py         生成测试 PDF
 │  ├─ verify.py              输出自检（页数/尺寸/文字/边界/未栅格化）
-│  ├─ smoke.py               18 个端到端用例（成功 + 错误路径）
-│  └─ gui_smoke.py           123 项 GUI offscreen 冒烟（编辑/吸附/裁剪/工程/页面管理/换页/迁移）
+│  ├─ smoke.py               24 个端到端用例（成功 + 错误 + batch/模板）
+│  └─ gui_smoke.py           135 项 GUI offscreen 冒烟（编辑/吸附/裁剪/工程/页面/模板/批量）
 └─ out/                      运行产物（可随时删除）
 ```
 
 ## 10. 验证
 
 ```powershell
-python tests\smoke.py       # V0 CLI：18/18
-python tests\gui_smoke.py   # V1.7 GUI（offscreen）：123/123，输出 out/gui-smoke*.pdf / *.pdfcut
+python tests\smoke.py       # V0 CLI + batch/模板：24/24
+python tests\gui_smoke.py   # V1.8 GUI（offscreen）：135/135，输出 out/gui-smoke*.pdf / *.pdfcut
 python -m pdfcut cut samples\sample.pdf --cut 2x2 --layout 2x2 --paper A4 `
     -o out\sample-2x2-A4.pdf --dump-plan out\sample-2x2-A4.plan.json
 python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.plan.json
@@ -427,7 +496,7 @@ python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.p
 | E | 单元格间隙与页边距没有内容"成片"溢出（渲染像素检查） |
 | F | 页面中没有覆盖 >60% 的位图（证明没整页栅格化） |
 
-实测结果与截图见 [`docs/VERIFY.md`](docs/VERIFY.md)、[`docs/VERIFY-V1.md`](docs/VERIFY-V1.md)、[`docs/VERIFY-V1.5.md`](docs/VERIFY-V1.5.md)、[`docs/VERIFY-V1.6.md`](docs/VERIFY-V1.6.md)、[`docs/VERIFY-V1.7.md`](docs/VERIFY-V1.7.md)。
+实测结果与截图见 [`docs/VERIFY.md`](docs/VERIFY.md)、[`docs/VERIFY-V1.md`](docs/VERIFY-V1.md)、[`docs/VERIFY-V1.5.md`](docs/VERIFY-V1.5.md)、[`docs/VERIFY-V1.6.md`](docs/VERIFY-V1.6.md)、[`docs/VERIFY-V1.7.md`](docs/VERIFY-V1.7.md)、[`docs/VERIFY-V1.8.md`](docs/VERIFY-V1.8.md)。
 
 ## 11. 已知限制
 
@@ -440,11 +509,15 @@ python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.p
 | 单元格与块比例不同会留白 | `fit` 等比缩放，上下或左右有白边；「裁剪留白」可显著减少 | 用 `stretch` 或调整 `margin/gap/纸张` |
 | 裁剪是内容并集 | 不做分栏/多块内容分离；面积 ≥95% 的整页图形视为背景忽略 | V2 内容分析 |
 | 裁剪后仍等比 | 一边贴满，另一边仍留白（等比约束） | 可加「拉伸填满」 |
-| 吸附无参考线 | 只有吸附动作，没有临时对齐线 | V1.8 |
-| 页面缩略图整份重渲染 | 页面/片段每次变化会生成临时 PDF 渲染所有页；页数很多会变慢 | 增量/按需渲染 |
+| 吸附无参考线 | 只有吸附动作，没有临时对齐线 | V1.9 |
+| 批量同步执行 | 批量在 UI 线程内完成，文件多/大时窗口短暂无响应（进度条靠 processEvents 刷新） | 可改为后台线程 |
+| 批量不读写工程 | 只按模板/参数切页排版，不含片段编辑与页面列表 | 视需要扩展 |
+| 批量单模板 | 每个文件共用同一模板，不支持逐文件不同模板 | 视需要扩展 |
+| 模板只存版式 | 不含片段/页面结构；`trim` 仅作 GUI 新片段默认值 | 视需要扩展 |
 | 换页冲突只交换 | 目标格被占时与占位片段交换，不做"插入推移" | 视需要扩展 |
-| 片段换页无拖拽 | 通过右键「移动到页…」，未实现跨控件拖拽 | V1.8 |
-| 源页排序不入撤销 | 只改显示/遍历顺序，片段仍绑定原页码 | 视需要扩展 |
+| 片段换页无拖拽 | 通过右键「移动到页…」，未实现跨控件拖拽 | V1.9 |
+| 缩略图缓存按内容签名 | 内容相同的页共用缩略图（复制页即如此） | 已有缓存，页多仍受内存限制 |
+| 源页排序不入工程 | 工程只保存文档路径，不保存源页显示顺序 | 视需要扩展 |
 | 超大/超多页文档内存翻倍 | 归一化副本常驻内存；被移除文档保留到关闭工作区（为了撤销） | 后续按页惰性归一化 + 撤销栈淘汰时释放 |
 | 加密 PDF | 直接报错退出（退出码 1） | 可加密码参数 |
 | 覆盖输出 | 导出/`-o` 指向已存在文件会直接覆盖（GUI 保存对话框会二次确认） | 需要 `--force` 语义再加 |
@@ -452,12 +525,12 @@ python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.p
 | 撤销不含版式参数 | 纸张/网格/边距变更不进撤销栈 | 视需要扩展 |
 | 重定位按 basename 自动匹配 | 同名不同内容的文件会被直接采用 | 需要确认时逐个定位 |
 
-## 12. 下一步（V1.8 / V2）
+## 12. 下一步（V1.9 / V2）
 
-V1.7 已交付显式输出页与页面管理。下一步：
+V1.8 已交付模板与批量处理。下一步：
 
-1. **V1.8 手感**：吸附参考线可视化、页面板拖动时的插入指示、片段跨页拖拽；
-2. **缺口补齐**：撤销中的版式参数、导出预设（纸张/质量组合）、批量 N×M 均分；
+1. **V1.9 体验**：吸附参考线可视化、片段跨页拖拽、批量后台线程与取消；
+2. **模板增强**：模板绑定切割/缩放/旋转默认值，逐文件模板；
 3. **工程与 CLI 互通**：`.pdfcut` 增加 `pdfcut cut --project` 子命令，命令行直接复用 GUI 工程；
 4. **V2 能力**：跨页拆片、注释/链接迁移、自动检测页眉页脚与分栏、批量作业报告。
 

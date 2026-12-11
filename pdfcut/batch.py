@@ -1,0 +1,218 @@
+"""批量切割：逐文件切页并按版式排版；单个文件失败不中断整批。
+
+GUI 与 CLI 共用：只依赖 engine/planning/geometry，不依赖 Qt。
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+from typing import Callable
+
+from .engine import (
+    PdfCutError,
+    Reporter,
+    SourceDoc,
+    close_sources,
+    compose,
+    open_source,
+    save_document,
+)
+from .geometry import Grid, grid_clips
+from .model import FragmentSpec, Plan
+from .planning import SourceInfo, paginate, plan_from_cut
+
+ProgressHook = Callable[[int, int, str], None]
+
+
+@dataclass
+class BatchItem:
+    """一个输入文件的处理结果。"""
+
+    input_path: str
+    output_path: str | None = None
+    ok: bool = False
+    pages: int = 0
+    fragments: int = 0
+    error: str = ""
+
+
+@dataclass
+class BatchResult:
+    items: list[BatchItem] = field(default_factory=list)
+    merged_path: str | None = None
+    merged_pages: int = 0
+
+    @property
+    def succeeded(self) -> list[BatchItem]:
+        return [item for item in self.items if item.ok]
+
+    @property
+    def failed(self) -> list[BatchItem]:
+        return [item for item in self.items if not item.ok]
+
+    def summary(self) -> str:
+        return (
+            f"{len(self.items)} 个文件：成功 {len(self.succeeded)}，失败 {len(self.failed)}"
+        )
+
+
+def _unique_path(directory: str, filename: str) -> str:
+    base, ext = os.path.splitext(filename)
+    path = os.path.join(directory, filename)
+    index = 2
+    while os.path.exists(path):
+        path = os.path.join(directory, f"{base}-{index}{ext}")
+        index += 1
+    return path
+
+
+def _stem(path: str) -> str:
+    return os.path.splitext(os.path.basename(path))[0] or "output"
+
+
+def run_batch(
+    paths: list[str],
+    output_dir: str,
+    grid: Grid,
+    cut_rows: int,
+    cut_cols: int,
+    merge: bool = False,
+    progress: ProgressHook | None = None,
+    stop_on_error: bool = False,
+) -> BatchResult:
+    """批量切割。
+
+    - 每个可读文件输出 ``<原名>-cut.pdf``（merge 时改为 ``merged-cut.pdf``）；
+    - 文件不存在 / 加密 / 损坏 → 记入失败列表并继续（``stop_on_error=True`` 时中止）；
+    - ``progress(index, total, path)`` 在每个文件开始时回调（index 从 0 开始）。
+    """
+    os.makedirs(output_dir, exist_ok=True)
+    result = BatchResult()
+    sources: list[SourceDoc] = []
+    source_index: dict[int, int] = {}
+    infos: list[SourceInfo] = []
+    total = len(paths)
+
+    for input_index, path in enumerate(paths):
+        item = BatchItem(input_path=str(path))
+        result.items.append(item)
+        if progress is not None:
+            progress(input_index, total, str(path))
+        if not os.path.isfile(path):
+            item.error = "文件不存在"
+        else:
+            reporter = Reporter(quiet=True)
+            try:
+                src = open_source(os.path.abspath(path), "normalize", reporter)
+            except PdfCutError as exc:
+                item.error = str(exc)
+            else:
+                if src.usable_count == 0:
+                    item.error = "没有可用页面"
+                    src.close()
+                else:
+                    sources.append(src)
+                    infos.append(src.info())
+                    source_index[input_index] = len(sources) - 1
+        if item.error and stop_on_error:
+            for rest in paths[input_index + 1 :]:
+                result.items.append(
+                    BatchItem(input_path=str(rest), error="已中止（前一个文件失败）")
+                )
+            break
+
+    try:
+        if merge:
+            _run_merge(result, sources, infos, source_index, output_dir, grid, cut_rows, cut_cols)
+        else:
+            _run_separate(result, sources, source_index, output_dir, grid, cut_rows, cut_cols)
+    finally:
+        close_sources(sources)
+    return result
+
+
+def _run_separate(result, sources, source_index, output_dir, grid, cut_rows, cut_cols):
+    for input_index, item in enumerate(result.items):
+        if item.error:
+            continue
+        s_index = source_index.get(input_index)
+        if s_index is None:
+            continue
+        src = sources[s_index]
+        try:
+            plan = plan_from_cut([src.info()], grid, cut_rows, cut_cols)
+            output = _unique_path(output_dir, f"{_stem(item.input_path)}-cut.pdf")
+            doc = compose(plan, [src])
+            try:
+                save_document(doc, output)
+                page_count = doc.page_count
+            finally:
+                doc.close()
+            item.ok = True
+            item.pages = page_count
+            item.fragments = plan.fragment_count
+            item.output_path = output
+        except Exception as exc:  # noqa: BLE001 - 单文件失败不中断
+            item.error = str(exc)
+
+
+def _run_merge(result, sources, infos, source_index, output_dir, grid, cut_rows, cut_cols):
+    specs: list[FragmentSpec] = []
+    per_file_fragments: dict[int, int] = {}
+    for input_index, item in enumerate(result.items):
+        if item.error:
+            continue
+        s_index = source_index.get(input_index)
+        if s_index is None:
+            continue
+        src = sources[s_index]
+        info = infos[s_index]
+        count = 0
+        for pno, (width, height) in enumerate(info.display_sizes):
+            if pno in info.unusable:
+                continue
+            for clip in grid_clips(width, height, cut_rows, cut_cols):
+                specs.append(
+                    FragmentSpec(
+                        source=src.path,
+                        doc_index=s_index,
+                        page_index=pno,
+                        clip=clip,
+                        scale="fit",
+                    )
+                )
+                count += 1
+        per_file_fragments[input_index] = count
+        item.pages = info.page_count - len(info.unusable)
+
+    if not specs:
+        return
+
+    try:
+        pages = paginate(specs, grid)
+        plan = Plan(grid=grid, pages=pages, source_paths=[s.path for s in sources])
+        output = _unique_path(output_dir, "merged-cut.pdf")
+        doc = compose(plan, sources)
+        try:
+            save_document(doc, output)
+            page_count = doc.page_count
+        finally:
+            doc.close()
+    except Exception as exc:  # noqa: BLE001
+        for input_index, item in enumerate(result.items):
+            if input_index in source_index:
+                item.error = f"合并导出失败：{exc}"
+        return
+
+    result.merged_path = output
+    result.merged_pages = page_count
+    for input_index, item in enumerate(result.items):
+        if input_index not in source_index:
+            continue
+        item.ok = True
+        item.output_path = output
+        item.fragments = per_file_fragments.get(input_index, 0)
+
+
+__all__ = ["BatchItem", "BatchResult", "run_batch"]
