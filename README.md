@@ -1,10 +1,13 @@
-# pdfcut —— PDF 块级切割重组工具（V0）
+# pdfcut —— PDF 块级切割重组工具（V1）
 
 把 PDF 页面切成若干矩形块，再按网格重新排到新的纸张上，导出新的 PDF。
 **全程矢量复制，不栅格化**：文字仍可提取/搜索，线条仍是矢量路径，图片保持原始对象。
 
+- **V0（CLI）**：均分切割 / JSON 自定义矩形，批量处理，可脚本化；
+- **V1（GUI）**：PySide6 桌面界面，**框选任意矩形** + 固定网格排版，实时预览与导出（复用 V0 核心）。
+
 ```
-输入：A 页 + B 页           切割 2x2                按 2x2 网格重排到 A4
+输入：A 页 + B 页           框选/切割               按 2x2 网格重排到 A4
 ┌─────────────┐          ┌─────┬─────┐            ┌─────┬─────┐
 │   a │   b   │          │ a11 │ a12 │            │ a11 │ a12 │
 │─────┼─────  │   ───►   │─────┼─────│    ───►    │─────┼─────│
@@ -24,21 +27,24 @@
 | 只要页面某一块区域做素材 | 用 JSON 指定任意 `clip` 矩形，重排成新文档 |
 | 批量拼版后还要能搜文字 | 输出保持矢量/字体嵌入，而不是截图 |
 
-V0 只做「几何块切割 + 网格重排」，不做内容理解、不做重排版。
+V0 CLI 只做「几何块切割 + 网格重排」，不做内容理解、不做重排版；V1 GUI 在此之上提供框选交互。
 
 ## 2. 环境与安装
 
 - Windows 10/11（代码不依赖 Windows，Linux/macOS 同样可用）
 - Python 3.10+（实测 3.14.8）
 - PyMuPDF ≥ 1.28（实测 1.28.0 / MuPDF 1.29）
+- PySide6 ≥ 6.6（仅 GUI 需要，实测 6.11.1 / Qt 6.11.1）
 
 ```powershell
 python -m pip install -r requirements.txt
-# 或
+# 或分别安装
 python -m pip install "PyMuPDF>=1.28.0"
+python -m pip install "PySide6>=6.6"     # 只用 CLI 时不需要
 ```
 
 本项目不需要安装成包：在项目根目录直接 `python -m pdfcut ...` 或 `python pdfcut.py ...`。
+`python -m pdfcut gui` 会延迟导入 PySide6，未安装时 CLI 其它子命令照常可用。
 
 ## 3. 快速开始
 
@@ -76,9 +82,54 @@ python -m pdfcut info out\sample-2x2-A4.pdf
 
 完整验证数据见 [`docs/VERIFY.md`](docs/VERIFY.md)。
 
-## 4. 命令参考
+## 4. 图形界面（V1）
 
-### 4.1 `cut`：切割并重排
+```powershell
+python -m pdfcut gui                          # 空白启动
+python -m pdfcut gui samples\sample.pdf samples\extra.pdf   # 直接加载
+```
+
+![V1 主窗口](docs/gui-main.png)
+
+### 界面分区
+
+| 区域 | 内容 |
+| --- | --- |
+| 左 | 文档 / 页面树：每个文件下列出可用页（96px 缩略图 + 尺寸），点击切页 |
+| 中 | 页面画布：拖动框选矩形、Ctrl+滚轮缩放、适应窗口 / 100% |
+| 右 | 片段列表（缩略图 + 来源 + 尺寸）、上移/下移/删除/清空、版式表单、导出 |
+
+### 操作流程
+
+1. `打开 PDF…`（Ctrl+O）或把 PDF **拖进窗口**；多个文件按打开顺序拼接；
+2. 点左侧某页 → 中间显示该页；
+3. 在页面上**按住左键拖出矩形** → 松开即生成一个片段（橙框 + 序号）；
+4. 右侧列表按顺序排版：`上移/下移` 调顺序，`删除/清空` 移除，`Ctrl+Z` 撤销；
+5. 选纸张（A4/A3/A5/B5/Letter/Legal）、网格行列、边距、间距 —— 面板实时显示单元格尺寸与预计页数；
+6. `导出 PDF`（Ctrl+E）→ 选保存路径 → 导出后弹出第 1 页预览与统计（页数/尺寸/文字量）。
+
+### 快捷键
+
+| 按键 | 功能 |
+| --- | --- |
+| `Ctrl+O` | 打开 PDF |
+| `Ctrl+E` | 导出 PDF |
+| `Ctrl+Z` | 撤销最近一次片段增删/移动/清空 |
+| `Ctrl+滚轮` | 缩放画布 |
+| 拖动 | 框选片段（小于 4pt 的拖动会被忽略） |
+
+### 实现要点
+
+- 画布场景坐标**就是 pt**（左上原点），框选矩形直接作为 `clip`，不做二次换算；
+- 旋转页统一走 `engine.open_source(path, "normalize")`，GUI 与 CLI 使用同一份归一化逻辑；
+- 导出只负责把列表翻译成 `FragmentSpec`，再调 `planning.paginate` + `engine.compose` + `engine.save_document`，与 CLI 完全同一条代码路径；
+- 片段缩略图与导出都用 `show_pdf_page(clip=...)` 渲染，避免"预览好看、导出错位"。
+
+详细设计见 [`docs/V1-PLAN.md`](docs/V1-PLAN.md)，实测记录见 [`docs/VERIFY-V1.md`](docs/VERIFY-V1.md)。
+
+## 5. 命令参考
+
+### 5.1 `cut`：切割并重排
 
 ```
 python -m pdfcut cut [输入PDF ...] [选项] -o 输出.pdf
@@ -103,14 +154,14 @@ python -m pdfcut cut [输入PDF ...] [选项] -o 输出.pdf
 | `--dpi N` | 预览分辨率，默认 96 |
 | `-v / -q` | 输出规划细节 / 只输出错误 |
 
-### 4.2 `preview`：PDF 页面转 PNG
+### 5.2 `preview`：PDF 页面转 PNG
 
 ```
 python -m pdfcut preview out.pdf -o preview.png --pages 1 --dpi 110
 python -m pdfcut preview out.pdf -o preview.png --pages 1,3-4
 ```
 
-### 4.3 `info`：查看 PDF 概况
+### 5.3 `info`：查看 PDF 概况
 
 ```
 python -m pdfcut info out.pdf
@@ -118,7 +169,7 @@ python -m pdfcut info out.pdf
 
 输出每页尺寸、`rotation`、可提取文字数、图片数、矢量路径数，以及每页开头文字。
 
-### 4.4 退出码
+### 5.4 退出码
 
 | 码 | 含义 |
 | --- | --- |
@@ -126,7 +177,7 @@ python -m pdfcut info out.pdf
 | 1 | 处理失败（文件不存在/损坏/加密/写入失败等），stderr 有中文原因 |
 | 2 | 参数错误（`--cut` 缺失、纸张未知、边距过大、单元格太小、JSON 语法错误等） |
 
-## 5. JSON 布局文件
+## 6. JSON 布局文件
 
 用 JSON 精确控制「取源页哪个矩形 → 放到目标页哪个格子」。
 
@@ -184,7 +235,7 @@ python -m pdfcut cut --json samples\layout-demo.json -o out\json-demo.pdf
 
 `--dump-plan` 写出的 JSON 是实际执行的规划，额外包含只读字段 `paper_size`（pt）和每个片段的 `out_page`（1 开始）。可以直接作为下一次 `--json` 的输入复现同样结果（这两个字段会被忽略）。
 
-## 6. 输出规则
+## 7. 输出规则
 
 - **片段顺序**：文件顺序 → 页顺序 → 切割行优先（`(0,0) (0,1) ... (1,0) ...`）。
 - **分页**：每页按 `rows × cols` 顺序填格；最后一页不足则留空，**补白页会省略**。
@@ -192,30 +243,41 @@ python -m pdfcut cut --json samples\layout-demo.json -o out\json-demo.pdf
 - **等比缩放**：`fit` 时按单元格与裁剪块的宽高比取较小缩放，居中；宽高比不同会在单元格内留下白边（可用 `stretch` 拉伸，代价是变形）。
 - **目标矩形**：`x0 = margin + col*(cell_w+gap)`，`cell_w = (paper_w - 2*margin - (cols-1)*gap) / cols`。
 
-## 7. 坐标约定（重要）
+## 8. 坐标约定（重要）
 
 - 对外（CLI 提示、JSON `clip`、`info`）一律用 **PyMuPDF 显示坐标**：左上原点、y 向下、单位 pt，且**已应用源页的 `/Rotate`**。
 - 这与 `page.get_text()` 返回的 bbox 完全一致，可以直接拿任何 PyMuPDF 脚本算出的矩形来用。
 - 内部流程：先给每个源文档建一份 **rotation=0 的归一化副本**（`show_pdf_page` 整页矢量复制），再在归一化副本上裁剪。因此 `clip` 永远作用于「用户看到的页面」。
 - 需要 id 原生 PDF 坐标（左下原点）时用 `pdfcut.geometry.display_to_pdf_rect()` / `pdf_to_display_rect()` 换算。详见 [`docs/PLAN.md`](docs/PLAN.md) §4。
 
-## 8. 目录结构
+## 9. 目录结构
 
 ```
 pdf-cut-layout/
 ├─ README.md                 本文
-├─ requirements.txt
+├─ requirements.txt          PyMuPDF（必需）+ PySide6（GUI）
 ├─ pdfcut.py                 脚本入口（= python -m pdfcut）
 ├─ pdfcut/
 │  ├─ __main__.py            python -m pdfcut
-│  ├─ cli.py                 子命令 cut/preview/info、参数与错误处理
+│  ├─ cli.py                 子命令 cut/preview/info/gui、参数与错误处理
 │  ├─ geometry.py            纸张尺寸、单位解析、网格/单元格几何
 │  ├─ model.py               Fragment / Plan 数据模型
 │  ├─ planning.py            均分切割、JSON 解析、分页填充
-│  └─ engine.py              打开/归一化源文档、组装输出、自检、预览
+│  ├─ engine.py              打开/归一化源文档、组装输出、自检、预览
+│  └─ gui/                   V1 图形界面（只做交互，导出复用上面五个模块）
+│     ├─ app.py              QApplication / 主窗口生命周期、中文字体
+│     ├─ mainwindow.py       三栏布局、菜单/工具栏、拖拽、版式、导出流程
+│     ├─ canvas.py           PageView：显示、缩放、鼠标框选（场景单位 = pt）
+│     ├─ state.py            PageRef / ClipFragment / FragmentStore（撤销栈）
+│     ├─ thumbs.py           页面与片段缩略图（show_pdf_page(clip) 渲染）
+│     ├─ export.py           片段列表 → Plan → engine 导出
+│     └─ preview.py          导出后第 1 页预览对话框
 ├─ docs/
-│  ├─ PLAN.md                数据模型、坐标系统、旋转页、限制、V1/V2 路线、风险
-│  └─ VERIFY.md              V0 实测记录（命令 + 输出 + 预览图）
+│  ├─ PLAN.md                数据模型、坐标系统、旋转页、限制、路线、风险（V0 设计）
+│  ├─ V1-PLAN.md             GUI 布局、交互、状态模型、与 V0 接口（V1 设计）
+│  ├─ VERIFY.md              V0 实测记录（命令 + 输出 + 预览图）
+│  ├─ VERIFY-V1.md           V1 实测记录（命令 + 截图 + 测试结果）
+│  └─ gui-main.png           V1 主窗口截图
 ├─ samples/                  测试 PDF 与 JSON 示例
 │  ├─ sample.pdf             2 页 A4：中文/矩形/线条/图片，四象限标记
 │  ├─ extra.pdf              1 页横向，用于多文件测试
@@ -226,14 +288,19 @@ pdf-cut-layout/
 ├─ tests/
 │  ├─ make_sample.py         生成测试 PDF
 │  ├─ verify.py              输出自检（页数/尺寸/文字/边界/未栅格化）
-│  └─ smoke.py               18 个端到端用例（成功 + 错误路径）
+│  ├─ smoke.py               18 个端到端用例（成功 + 错误路径）
+│  └─ gui_smoke.py           28 项 GUI offscreen 冒烟（拖拽/框选/撤销/导出/截图）
 └─ out/                      运行产物（可随时删除）
 ```
 
-## 9. 验证
+## 10. 验证
 
 ```powershell
-python tests\smoke.py     # 18/18 用例：成功路径 + 参数/文件错误 + 输出自检
+python tests\smoke.py       # V0 CLI：18/18
+python tests\gui_smoke.py   # V1 GUI（offscreen）：28/28，输出 out/gui-smoke*.pdf
+python -m pdfcut cut samples\sample.pdf --cut 2x2 --layout 2x2 --paper A4 `
+    -o out\sample-2x2-A4.pdf --dump-plan out\sample-2x2-A4.plan.json
+python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.plan.json
 ```
 
 `tests/verify.py` 会独立检查：
@@ -247,31 +314,32 @@ python tests\smoke.py     # 18/18 用例：成功路径 + 参数/文件错误 + 
 | E | 单元格间隙与页边距没有内容"成片"溢出（渲染像素检查） |
 | F | 页面中没有覆盖 >60% 的位图（证明没整页栅格化） |
 
-实测结果与截图见 [`docs/VERIFY.md`](docs/VERIFY.md)。
+实测结果与截图见 [`docs/VERIFY.md`](docs/VERIFY.md)、[`docs/VERIFY-V1.md`](docs/VERIFY-V1.md)。
 
-## 10. V0 已知限制
+## 11. 已知限制
 
 | 限制 | 表现 | 后续 |
 | --- | --- | --- |
 | 注释/表单/链接/书签不复制 | 输出丢失高亮、批注、表单外观、超链接、大纲；命令会打印警告 | V2 用 `copy_annot` + `insert_link` 手工迁移 |
 | 跨页裁切不支持 | 一个 `clip` 必须落在单页内 | V2 支持自动拆片 |
-| 切割线是硬切 | 线/文字正好穿过切线时会被截断，边缘字符判定可能差 1 个 | 属几何切割固有行为；V1 提供「按内容边界吸附」 |
+| 切割线是硬切 | 线/文字正好穿过切线时会被截断，边缘字符判定可能差 1 个 | 属几何切割固有行为；V1.1 提供「按内容边界吸附」 |
 | 旋转页被归一化 | 输出页 `rotation` 都是 0，视觉与原页一致但不保留 `/Rotate` 标记 | 可加「保留旋转标记」选项 |
 | 单元格与块比例不同会留白 | `fit` 等比缩放，上下或左右有白边 | 用 `stretch` 或调整 `margin/gap/纸张` |
 | 不保留空白页占位 | 末页不足一格的部分留白，不补整页 | 现有行为，符合省纸目的 |
-| 超大/超多页文档内存翻倍 | 归一化副本常驻内存 | V1 按页惰性归一化 |
+| 超大/超多页文档内存翻倍 | 归一化副本常驻内存 | 后续按页惰性归一化 |
 | 加密 PDF | 直接报错退出（退出码 1） | 可加密码参数 |
-| 覆盖输出 | `-o` 指向已存在文件会直接覆盖 | 需要 `--force` 语义再加 |
+| 覆盖输出 | 导出/`-o` 指向已存在文件会直接覆盖（GUI 保存对话框会二次确认） | 需要 `--force` 语义再加 |
+| GUI 片段不能拖动/缩放/旋转 | V1 只支持框选 + 列表排序，位置由网格决定 | V1.1 支持画布内拖放与 R 键旋转 |
+| GUI 不支持单文件关闭 | 只能「关闭全部文档」，避免 doc_index 重排 | V1.1 支持移除单个文档并重映射 |
+| GUI 无工程文件 | 关闭前未导出会提醒，但不能保存/回读片段 | V1.1 接入 `plan_to_dict` JSON 工程 |
 
-## 11. 下一步（V1 GUI）
+## 12. 下一步（V1.1 / V2）
 
-PySide6 + `QGraphicsView`，复用现有 `planning` / `engine`（GUI 只负责产出 `Plan`）：
+V1 已交付「固定网格 + 框选多区域」。下一步：
 
-1. 源页画布：缩放/平移、拖动框选生成片段；
-2. 目标页画布：网格 + 缩略图预览，拖放/交换/删除/旋转（R 键）；
-3. 参数面板：纸张、边距、间距、行列、fit/stretch；
-4. 一键 N×M 均分；
-5. 工程保存/加载用同一套 JSON（与 CLI 完全互通）；
-6. 导出直接调用 `engine.compose()`，保证 GUI 与 CLI 结果一致。
+1. **V1.1 交互增强**：片段在画布上拖动/缩放/旋转（R 键）、按内容边界吸附、一键 N×M 均分；
+2. **工程文件**：把片段列表 + 版式存成 JSON（复用 `plan_to_dict`），命令行可直接复用；
+3. **目标页预览画布**：导出前显示真实排版缩略图，支持拖放交换格子；
+4. **V2 能力**：跨页拆片、注释/链接迁移、自动检测页眉页脚与分栏、批量作业报告。
 
-详细路线与风险清单见 [`docs/PLAN.md`](docs/PLAN.md) §10–§12。
+详细路线与风险清单见 [`docs/PLAN.md`](docs/PLAN.md) §10–§12、[`docs/V1-PLAN.md`](docs/V1-PLAN.md)。

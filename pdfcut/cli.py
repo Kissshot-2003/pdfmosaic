@@ -60,7 +60,9 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--version", action="version", version=f"pdfcut {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True, metavar="{cut,preview,info}")
+    sub = parser.add_subparsers(
+        dest="command", required=True, metavar="{cut,preview,info,gui}"
+    )
 
     cut = sub.add_parser(
         "cut",
@@ -127,6 +129,14 @@ def build_parser() -> argparse.ArgumentParser:
     info.add_argument("input", help="PDF 路径")
     _add_common(info)
     info.set_defaults(func=cmd_info)
+
+    gui = sub.add_parser(
+        "gui",
+        help="启动图形界面（V1：固定网格 + 框选多区域）",
+        description="打开图形界面。可附带文件路径，启动后直接加载。",
+    )
+    gui.add_argument("inputs", nargs="*", help="可选：启动时打开的 PDF")
+    gui.set_defaults(func=cmd_gui)
 
     return parser
 
@@ -380,6 +390,20 @@ def cmd_info(args: argparse.Namespace) -> int:
             + (f" | {head}" if head else "")
         )
     return 0
+
+
+def cmd_gui(args: argparse.Namespace) -> int:
+    """启动图形界面；PySide6 延迟导入，保证单纯 CLI 使用不依赖 Qt。"""
+    try:
+        from .gui.app import run
+    except ImportError as exc:
+        print(
+            f"启动 GUI 失败：PySide6 / Qt 不可用（{exc}）\n"
+            '请先安装：python -m pip install "PySide6>=6.6"',
+            file=sys.stderr,
+        )
+        return 1
+    return run(args.inputs)
 
 
 def main(argv: list[str] | None = None) -> int:
