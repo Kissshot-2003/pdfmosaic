@@ -42,7 +42,7 @@ def create_app(argv: list[str] | None = None) -> QApplication:
     if app is None:
         app = QApplication(list(argv) if argv is not None else sys.argv[:1])
     app.setApplicationName("pdfcut")
-    app.setApplicationVersion("1.6.0")
+    app.setApplicationVersion("1.7.0")
     app.setStyle("Fusion")
     _install_ui_font(app)
     return app

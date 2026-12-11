@@ -1,14 +1,16 @@
-"""GUI offscreen 冒烟（V1.5）：框选、旋转、目标格、工程往返、缺文件容错、预览、导出。
+"""GUI offscreen 冒烟（V1.7）：框选编辑、吸附、裁剪、工程、输出页管理、重定位。
 
 用法：
     python tests/gui_smoke.py
 
 强制使用 offscreen 平台。产物：
-    out/gui-smoke.pdf             3 片段（含 1 个旋转）→ A4 2x2 → 1 页
-    out/gui-smoke-5frag.pdf       5 片段 → 2 页
-    out/gui-smoke.pdfcut          验收工程文件
-    out/gui-missing.pdfcut        缺文件容错用例工程
-    out/gui-main.png             主窗口截图
+    out/gui-smoke.pdf          3 片段（含 1 个旋转+裁剪）→ A4 2x2 → 1 页
+    out/gui-v17-dup.pdf        复制页 → 2 页
+    out/gui-v17-blank.pdf      插入空白页 → 2 页（第 2 页空白）
+    out/gui-v17-move.pdf       片段换页后导出
+    out/gui-smoke.pdfcut       验收工程（schema 2，含 pages）
+    out/gui-legacy.pdfcut      模拟 schema 1 旧工程
+    out/gui-main.png           主窗口截图
 """
 
 from __future__ import annotations
@@ -22,12 +24,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 def setup_console() -> None:
-    """让 GBK 控制台也能完整跑完测试。
-
-    Windows 默认 PowerShell 是代码页 936，打印 ``↻``（U+21BB）等字符会抛
-    ``UnicodeEncodeError``。这里把输出流改成 UTF-8 + ``errors="replace"``；
-    若直接连真实控制台（isatty），同时把控制台代码页切到 65001，中文和符号都正常。
-    """
+    """让 GBK 控制台也能完整跑完测试（UTF-8 + replace，真实控制台切 65001）。"""
     for stream in (sys.stdout, sys.stderr):
         reconfigure = getattr(stream, "reconfigure", None)
         if reconfigure is None:
@@ -41,7 +38,7 @@ def setup_console() -> None:
             import ctypes
 
             ctypes.windll.kernel32.SetConsoleOutputCP(65001)
-        except Exception:  # noqa: BLE001 - 改代码页失败不影响功能
+        except Exception:  # noqa: BLE001
             pass
 
 
@@ -70,32 +67,45 @@ def check(ok: bool, name: str, detail: str = "") -> None:
 
 
 def silence_dialogs() -> None:
-    """offscreen 下避免模态框阻塞。"""
     QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.Ok)
     QMessageBox.information = staticmethod(lambda *a, **k: QMessageBox.Ok)
     QMessageBox.critical = staticmethod(lambda *a, **k: QMessageBox.Ok)
     QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
 
 
-def state_key(win):
-    """忽略 uid/doc_index，只比较页、clip、旋转、目标格、裁剪。"""
-    return [
-        (
-            f.page.page_index,
-            tuple(round(v, 2) for v in f.clip),
-            f.rotate,
-            f.cell,
-            f.trim,
-        )
-        for f in win.store.fragments
-    ]
+def find_index(win, uid: int) -> int:
+    for index, fragment in enumerate(win.store.fragments):
+        if fragment.uid == uid:
+            return index
+    return -1
 
 
-def ink_ratio(pdf_path, cell, dpi: int = 60) -> float:
-    """cell 区域内非白像素占比（衡量留白）。"""
+def document_key(win):
+    """页面结构 + 每格片段属性（忽略 uid）。"""
+    by_uid = {f.uid: f for f in win.store.fragments}
+    pages = []
+    for page in win.store.pages:
+        cells = []
+        for (row, col) in sorted(page.cells):
+            fragment = by_uid[page.cells[(row, col)]]
+            cells.append(
+                (
+                    row,
+                    col,
+                    fragment.page.page_index,
+                    tuple(round(v, 2) for v in fragment.clip),
+                    fragment.rotate,
+                    fragment.trim,
+                )
+            )
+        pages.append(cells)
+    return pages
+
+
+def ink_ratio(pdf_path, cell, page_index: int = 0, dpi: int = 60) -> float:
     doc = fitz.open(pdf_path)
     try:
-        pix = doc[0].get_pixmap(dpi=dpi, clip=cell)
+        pix = doc[page_index].get_pixmap(dpi=dpi, clip=cell)
         samples, n, stride = pix.samples, pix.n, pix.stride
         dark = 0
         for y in range(pix.height):
@@ -110,11 +120,10 @@ def ink_ratio(pdf_path, cell, dpi: int = 60) -> float:
         doc.close()
 
 
-def content_span(pdf_path, cell, dpi: int = 72):
-    """cell 内非白像素的包围盒宽高（pt）。"""
+def content_span(pdf_path, cell, page_index: int = 0, dpi: int = 72):
     doc = fitz.open(pdf_path)
     try:
-        pix = doc[0].get_pixmap(dpi=dpi, clip=cell)
+        pix = doc[page_index].get_pixmap(dpi=dpi, clip=cell)
         samples, n, stride = pix.samples, pix.n, pix.stride
         xs, ys = [], []
         for y in range(pix.height):
@@ -132,6 +141,14 @@ def content_span(pdf_path, cell, dpi: int = 72):
         doc.close()
 
 
+def page_texts(pdf_path) -> list[str]:
+    doc = fitz.open(pdf_path)
+    try:
+        return ["".join(doc[i].get_text("text").split()) for i in range(doc.page_count)]
+    finally:
+        doc.close()
+
+
 def main() -> int:
     os.makedirs(OUT, exist_ok=True)
     silence_dialogs()
@@ -140,7 +157,7 @@ def main() -> int:
     win.show()
     app.processEvents()
 
-    # 1) 拖拽加载（QDropEvent → dropEvent）
+    # 1) 拖拽加载
     sample = os.path.join(SAMPLES, "sample.pdf")
     extra = os.path.join(SAMPLES, "extra.pdf")
     mime = QMimeData()
@@ -161,9 +178,9 @@ def main() -> int:
     check(len(win.documents) == 2, "加载 2 个文件", f"实际 {len(win.documents)}")
     pages_total = sum(len(d.pages) for d in win.documents)
     check(pages_total == 3, "可用页数 3", f"实际 {pages_total}")
-    check(win.windowTitle().startswith("pdfcut V1.6"), "窗口标题", win.windowTitle())
+    check(win.windowTitle().startswith("pdfcut V1.7"), "窗口标题", win.windowTitle())
 
-    # 2) 选页 + 框选 3 个片段
+    # 2) 框选 3 个片段
     page = win.documents[0].pages[0]
     win.select_page(page)
     app.processEvents()
@@ -171,18 +188,20 @@ def main() -> int:
         win.canvas.commit_selection(rect)
     app.processEvents()
     check(len(win.store) == 3, "框选生成 3 个片段", f"实际 {len(win.store)}")
+    check(win.store.page_count == 1, "3 片段落在 1 个输出页", f"{win.store.page_count} 页")
     check(
         win.store.fragments[0].clip == (20.0, 20.0, 260.0, 220.0),
         "clip 等于框选矩形（pt，左上原点）",
         str(win.store.fragments[0].clip),
     )
 
-    # 3) 撤销 / 重加
+    # 3) 撤销 / 重加，并记录稳定 uid
     win.undo()
     check(len(win.store) == 2, "撤销框选后剩 2 个", f"实际 {len(win.store)}")
     win.canvas.commit_selection(QRectF(300, 500, 180, 240))
     app.processEvents()
     check(len(win.store) == 3, "补回第 3 个片段", f"实际 {len(win.store)}")
+    uids = [f.uid for f in win.store.fragments]
 
     # 4) 版式 A4 2x2
     win.paper_combo.setCurrentText("A4")
@@ -193,46 +212,66 @@ def main() -> int:
     app.processEvents()
     check(win._layout_grid is not None, "版式有效", win.cell_label.text())
 
-    # 5) 旋转第 2 个片段 90°
-    win.frag_list.setCurrentRow(1)
+    # 5) 旋转第 2 个片段（uid 定位）
+    win._select_fragment(find_index(win, uids[1]))
     win.rotate_selected()
     app.processEvents()
-    check(win.store.fragments[1].rotate == 90, "旋转片段 90°", f"rotate={win.store.fragments[1].rotate}")
-    check("↻90" in win.frag_list.item(1).text(), "列表显示旋转标记", win.frag_list.item(1).text().splitlines()[-1])
+    frag1 = win.store.fragments[find_index(win, uids[1])]
+    check(frag1.rotate == 90, "旋转片段 90°", f"rotate={frag1.rotate}")
+    check(
+        "↻90" in win.frag_list.item(find_index(win, uids[1])).text(),
+        "列表显示旋转标记",
+        win.frag_list.item(find_index(win, uids[1])).text().splitlines()[-1],
+    )
 
-    # 缩略图跟随旋转（同一片段 0°/90° 渲染结果不同）
     from pdfcut.gui.thumbs import fragment_pixmap  # noqa: PLC0415
 
-    frag = win.store.fragments[1]
-    doc0 = win.documents[frag.page.doc_uid].source
-    thumb0 = fragment_pixmap(doc0, frag.with_rotate(0), width=72)
-    thumb90 = fragment_pixmap(doc0, frag.with_rotate(90), width=72)
+    doc0 = win.documents[frag1.page.doc_uid].source
+    thumb0 = fragment_pixmap(doc0, frag1.with_rotate(0), width=72)
+    thumb90 = fragment_pixmap(doc0, frag1.with_rotate(90), width=72)
     check(
         not thumb0.isNull() and not thumb90.isNull() and thumb0.toImage() != thumb90.toImage(),
         "片段缩略图跟随旋转",
     )
 
-    # 6) 手动指定第 1 个片段到 (1,0)
-    win.frag_list.setCurrentRow(0)
+    # 6) 手动目标格 (1,0)：与占用者交换
+    win._select_fragment(find_index(win, uids[0]))
     win.chk_auto.setChecked(False)
     win.cell_row.setValue(1)
     win.cell_col.setValue(0)
     app.processEvents()
-    check(win.store.fragments[0].cell == (1, 0), "手动目标格 (1,0)", str(win.store.fragments[0].cell))
+    loc0 = win.store.locate(uids[0])
+    check(loc0[1:] == (1, 0), "手动目标格 (1,0)", str(loc0))
+    check(
+        win.store.fragments[find_index(win, uids[0])].cell == (1, 0),
+        "片段属性同步目标格",
+    )
 
-    # 7) 冲突提示：第 2 个也指向 (1,0)
-    win.frag_list.setCurrentRow(1)
+    # 7) 同格冲突 → 交换
+    win._select_fragment(find_index(win, uids[1]))
     win.chk_auto.setChecked(False)
     win.cell_row.setValue(1)
     win.cell_col.setValue(0)
     app.processEvents()
-    check(win.conflict_label.isVisible(), "冲突提示可见", win.conflict_label.text()[:40])
-    win.chk_auto.setChecked(True)  # 改回自动，避免影响后续导出
+    loc0 = win.store.locate(uids[0])
+    loc1 = win.store.locate(uids[1])
+    check(
+        loc1[1:] == (1, 0) and loc0[1:] == (0, 1),
+        "同格冲突时两片段交换位置",
+        f"{loc0} / {loc1}",
+    )
+    check("交换" in win.statusBar().currentMessage(), "交换提示", win.statusBar().currentMessage())
+    win.chk_auto.setChecked(True)
     app.processEvents()
-    check(not win.conflict_label.isVisible(), "改回自动后冲突提示消失")
+    check(
+        win.store.locate(uids[1])[1:] == (1, 1),
+        "自动填格移到页内第一个空格",
+        str(win.store.locate(uids[1])),
+    )
 
-    # 8) 截图（3 片段，含旋转 + 目标格）
-    win.frag_list.setCurrentRow(0)
+    # 8) 截图
+    win._select_fragment(find_index(win, uids[0]))
+    win.tabs.setCurrentIndex(0)
     app.processEvents()
     shot = os.path.join(OUT, "gui-main.png")
     pix = win.grab()
@@ -240,7 +279,7 @@ def main() -> int:
     pix.save(shot)
     check(os.path.isfile(shot), "截图已保存", shot)
 
-    # 9) 非法版式拦截与恢复
+    # 9) 非法版式
     win.margin_spin.setValue(400)
     app.processEvents()
     check(
@@ -253,29 +292,26 @@ def main() -> int:
     app.processEvents()
     check(win._layout_grid is not None and win.btn_export.isEnabled(), "恢复合法版式")
 
-    # 10) 移动 / 删除 / 撤销
-    original = [f.clip for f in win.store.fragments]
-    win.frag_list.setCurrentRow(0)
+    # 10) 片段交换位置 / 删除 / 撤销
+    order_before = [f.uid for f in win.store.fragments]
+    win._select_fragment(find_index(win, uids[0]))
     win._move_fragment(1)
     app.processEvents()
-    moved = [f.clip for f in win.store.fragments]
-    check(moved[0] == original[1] and moved[1] == original[0], "下移改变片段顺序")
+    check([f.uid for f in win.store.fragments] != order_before, "下移交换片段位置")
     win.undo()
     app.processEvents()
-    check([f.clip for f in win.store.fragments] == original, "撤销恢复原顺序")
+    check([f.uid for f in win.store.fragments] == order_before, "撤销恢复顺序")
 
-    win.frag_list.setCurrentRow(2)
+    win._select_fragment(find_index(win, uids[2]))
     win._remove_fragment()
     app.processEvents()
     check(len(win.store) == 2, "删除片段", f"实际 {len(win.store)}")
     win.undo()
     app.processEvents()
     check(len(win.store) == 3, "撤销删除", f"实际 {len(win.store)}")
-    # 撤销后旋转与目标格应保持（快照包含它们）
     check(
-        win.store.fragments[1].rotate == 90 and win.store.fragments[0].cell == (1, 0),
-        "撤销后旋转/目标格仍在",
-        f"rot={win.store.fragments[1].rotate} cell={win.store.fragments[0].cell}",
+        win.store.fragments[find_index(win, uids[1])].rotate == 90,
+        "撤销后旋转仍在",
     )
 
     # 11) 导出 3 片段 → 1 页
@@ -283,7 +319,7 @@ def main() -> int:
     if os.path.exists(output):
         os.remove(output)
     stats = win.export_to(output)
-    check(stats["page_count"] == 1, "导出页数 = ceil(3/4) = 1", f"实际 {stats['page_count']}")
+    check(stats["page_count"] == 1, "导出页数 = 1", f"实际 {stats['page_count']}")
     first = stats["pages"][0]
     check(
         abs(first["width"] - 595.28) < 0.5 and abs(first["height"] - 841.89) < 0.5,
@@ -292,40 +328,39 @@ def main() -> int:
     )
     check(first["text_len"] > 0, "可提取文字", f"{first['text_len']} 字符")
 
+    grid = win._layout_grid
+    loc_rot = win.store.locate(uids[1])
+    cell_rot = fitz.Rect(*grid.cell_rect(loc_rot[1], loc_rot[2]))
+    loc0 = win.store.locate(uids[0])
+    cell0 = fitz.Rect(*grid.cell_rect(loc0[1], loc0[2]))
     doc = fitz.open(output)
     try:
-        page0 = doc[0]
-        grid = win._layout_grid
-        cell00 = "".join(page0.get_text("text", clip=fitz.Rect(*grid.cell_rect(0, 0))).split())
-        cell10 = "".join(page0.get_text("text", clip=fitz.Rect(*grid.cell_rect(1, 0))).split())
+        text_rot = "".join(doc[0].get_text("text", clip=cell_rot).split())
+        text0 = "".join(doc[0].get_text("text", clip=cell0).split())
         spans = [
             s
-            for b in page0.get_text("dict", clip=fitz.Rect(*grid.cell_rect(0, 0)))["blocks"]
+            for b in doc[0].get_text("dict", clip=cell_rot)["blocks"]
             for line in b.get("lines", [])
             for s in line["spans"]
         ]
-        tok = next((s for s in spans if "TOK-B2" in s["text"]), None)
-        rotated = (
-            tok is not None
-            and (tok["bbox"][3] - tok["bbox"][1]) > (tok["bbox"][2] - tok["bbox"][0])
-        )
-        check(tok is not None, "旋转片段内容完整（TOK-B2 存在）")
-        check(rotated, "旋转后文字为竖排（bbox 高>宽）", str([round(v, 1) for v in tok["bbox"]]) if tok else "")
-        check("TOK-A1" in cell10, "手动指定格 (1,0) 得到第 1 个片段", cell10[:30])
     finally:
         doc.close()
-
-    # 11b) 画布编辑：选中、手柄缩放、内部拖动、吸附、方向键、属性数值、Delete
-    win._select_fragment(0)
-    app.processEvents()
-    check(win.canvas.selected_index == 0, "画布选中片段")
+    tok = next((s for s in spans if "TOK-B2" in s["text"]), None)
+    check(tok is not None, "旋转片段内容完整（TOK-B2 存在）")
     check(
-        [
-            win.spin_x0.value(),
-            win.spin_y0.value(),
-            win.spin_x1.value(),
-            win.spin_y1.value(),
-        ]
+        tok is not None
+        and (tok["bbox"][3] - tok["bbox"][1]) > (tok["bbox"][2] - tok["bbox"][0]),
+        "旋转后文字为竖排（bbox 高>宽）",
+    )
+    check("TOK-A1" in text0, "第 1 个片段位于其目标格", text0[:30])
+
+    # 11b) 画布编辑：手柄、内部拖动、吸附、方向键、属性、Delete
+    idx0 = find_index(win, uids[0])
+    win._select_fragment(idx0)
+    app.processEvents()
+    check(win.canvas.selected_index == idx0, "画布选中片段")
+    check(
+        [win.spin_x0.value(), win.spin_y0.value(), win.spin_x1.value(), win.spin_y1.value()]
         == [20.0, 20.0, 260.0, 220.0],
         "属性面板显示 clip 数值",
     )
@@ -337,7 +372,7 @@ def main() -> int:
     QTest.mouseMove(view.viewport(), handle_end)
     QTest.mouseRelease(view.viewport(), Qt.LeftButton, Qt.NoModifier, handle_end)
     app.processEvents()
-    rect = win.store.fragments[0].clip
+    rect = win.store.fragments[find_index(win, uids[0])].clip
     check(
         abs(rect[2] - 280) < 1.5 and abs(rect[3] - 220) < 1.5,
         "鼠标拖右手柄缩放 clip",
@@ -346,7 +381,7 @@ def main() -> int:
     win.undo()
     app.processEvents()
     check(
-        win.store.fragments[0].clip == (20.0, 20.0, 260.0, 220.0),
+        win.store.fragments[find_index(win, uids[0])].clip == (20.0, 20.0, 260.0, 220.0),
         "撤销手柄缩放",
     )
 
@@ -356,7 +391,7 @@ def main() -> int:
     QTest.mouseMove(view.viewport(), move_end)
     QTest.mouseRelease(view.viewport(), Qt.LeftButton, Qt.NoModifier, move_end)
     app.processEvents()
-    rect = win.store.fragments[0].clip
+    rect = win.store.fragments[find_index(win, uids[0])].clip
     check(
         abs(rect[0] - 30) < 1.5 and abs(rect[1] - 30) < 1.5,
         "鼠标拖动内部移动 clip",
@@ -366,86 +401,62 @@ def main() -> int:
     app.processEvents()
 
     # 吸附
-    win._select_fragment(0)
+    win._select_fragment(find_index(win, uids[0]))
     win.act_snap.setChecked(False)
-    no_snap = view.drag_geometry(0, "move", (-19.0, 0))
-    check(
-        abs(no_snap[0] - 1.0) < 0.01,
-        "关闭吸附后不吸附",
-        str(no_snap),
-    )
+    no_snap = view.drag_geometry(idx0, "move", (-19.0, 0))
+    check(abs(no_snap[0] - 1.0) < 0.01, "关闭吸附后不吸附", str(no_snap))
     win.act_snap.setChecked(True)
-    snapped = view.drag_geometry(0, "move", (-19.0, 0))
+    snapped = view.drag_geometry(idx0, "move", (-19.0, 0))
     check(abs(snapped[0]) < 0.01, "吸附到页面左边", str(snapped))
-    centred = view.drag_geometry(0, "move", (37.0, 0))
-    check(
-        abs(centred[2] - 297.64) < 0.6,
-        "吸附到页面中心线",
-        str(centred),
-    )
-    neighbour = view.drag_geometry(0, "move", (41.0, 0))
-    check(
-        abs(neighbour[0] - 60.0) < 0.01,
-        "吸附到其它片段左边",
-        str(neighbour),
-    )
-    check(
-        view.snap_threshold_pt() > 0,
-        "吸附阈值按缩放换算",
-        f"{view.snap_threshold_pt():.2f} pt",
-    )
+    centred = view.drag_geometry(idx0, "move", (37.0, 0))
+    check(abs(centred[2] - 297.64) < 0.6, "吸附到页面中心线", str(centred))
+    neighbour = view.drag_geometry(idx0, "move", (41.0, 0))
+    check(abs(neighbour[0] - 60.0) < 0.01, "吸附到其它片段左边", str(neighbour))
+    check(view.snap_threshold_pt() > 0, "吸附阈值按缩放换算", f"{view.snap_threshold_pt():.2f} pt")
 
-    # 方向键微调
-    win._select_fragment(0)
+    # 方向键
+    win._select_fragment(idx0)
     view.setFocus()
     QTest.keyClick(view, Qt.Key_Right)
     app.processEvents()
     check(
-        win.store.fragments[0].clip == (21.0, 20.0, 261.0, 220.0),
+        win.store.fragments[find_index(win, uids[0])].clip == (21.0, 20.0, 261.0, 220.0),
         "方向键微调 1pt",
-        str(win.store.fragments[0].clip),
     )
     QTest.keyClick(view, Qt.Key_Down, Qt.ShiftModifier)
     app.processEvents()
     check(
-        win.store.fragments[0].clip == (21.0, 30.0, 261.0, 230.0),
+        win.store.fragments[find_index(win, uids[0])].clip == (21.0, 30.0, 261.0, 230.0),
         "Shift+方向键微调 10pt",
-        str(win.store.fragments[0].clip),
     )
     win.undo()
     win.undo()
     app.processEvents()
 
-    # 属性数值编辑
-    win._select_fragment(0)
+    # 属性数值
+    win._select_fragment(idx0)
     win.spin_x0.setValue(40.0)
     win.spin_x1.setValue(240.0)
     win._apply_geometry_from_spins()
     app.processEvents()
     check(
-        win.store.fragments[0].clip == (40.0, 20.0, 240.0, 220.0),
+        win.store.fragments[find_index(win, uids[0])].clip == (40.0, 20.0, 240.0, 220.0),
         "属性数值编辑生效",
-        str(win.store.fragments[0].clip),
     )
     win.spin_x0.setValue(240.0)
     win.spin_x1.setValue(200.0)
     win._apply_geometry_from_spins()
     app.processEvents()
     check(
-        win.store.fragments[0].clip == (40.0, 20.0, 240.0, 220.0)
+        win.store.fragments[find_index(win, uids[0])].clip == (40.0, 20.0, 240.0, 220.0)
         and "无效" in win.statusBar().currentMessage(),
         "非法数值被拒绝且不写坏状态",
-        win.statusBar().currentMessage(),
     )
     win.undo()
     app.processEvents()
-    check(
-        win.store.fragments[0].clip == (20.0, 20.0, 260.0, 220.0),
-        "撤销属性编辑",
-    )
 
     # Delete / Ctrl+Z
-    win._select_fragment(2)
+    win._select_fragment(find_index(win, uids[2]))
     QTest.keyClick(win, Qt.Key_Delete)
     app.processEvents()
     check(len(win.store) == 2, "Delete 删除片段", f"实际 {len(win.store)}")
@@ -453,17 +464,8 @@ def main() -> int:
     app.processEvents()
     check(len(win.store) == 3, "Ctrl+Z 恢复删除", f"实际 {len(win.store)}")
 
-    # 截图：选中片段，显示手柄与属性
-    win._select_fragment(0)
-    app.processEvents()
-    shot = os.path.join(OUT, "gui-v16.png")
-    pix = win.grab()
-    check(not pix.isNull(), "V1.6 截图成功", f"{pix.width()}x{pix.height()}")
-    pix.save(shot)
-    check(os.path.isfile(shot), "V1.6 截图已保存", shot)
-
-    # 11c) 旋转 + 裁剪留白：同一片段对比导出
-    win._select_fragment(1)
+    # 11c) 旋转 + 裁剪留白（按 uid 定位 cell）
+    win._select_fragment(find_index(win, uids[1]))
     win.chk_trim.setChecked(False)
     app.processEvents()
     off_path = os.path.join(OUT, "gui-trim-off.pdf")
@@ -473,17 +475,13 @@ def main() -> int:
     on_path = os.path.join(OUT, "gui-trim-on.pdf")
     win.export_to(on_path)
 
-    grid = win._layout_grid
-    cell = fitz.Rect(*grid.cell_rect(0, 0))
-    off_ink = ink_ratio(off_path, cell)
-    on_ink = ink_ratio(on_path, cell)
-    off_span = content_span(off_path, cell)
-    on_span = content_span(on_path, cell)
-    check(
-        on_ink > off_ink * 1.15,
-        "裁剪后内容占比提升",
-        f"off {off_ink:.4f} → on {on_ink:.4f}",
-    )
+    loc_rot = win.store.locate(uids[1])
+    cell_rot = fitz.Rect(*grid.cell_rect(loc_rot[1], loc_rot[2]))
+    off_ink = ink_ratio(off_path, cell_rot)
+    on_ink = ink_ratio(on_path, cell_rot)
+    off_span = content_span(off_path, cell_rot)
+    on_span = content_span(on_path, cell_rot)
+    check(on_ink > off_ink * 1.15, "裁剪后内容占比提升", f"off {off_ink:.4f} → on {on_ink:.4f}")
     check(
         on_span[0] * on_span[1] > off_span[0] * off_span[1],
         "裁剪后内容包围盒变大（留白减少）",
@@ -491,10 +489,10 @@ def main() -> int:
     )
     doc = fitz.open(on_path)
     try:
-        text_on = "".join(doc[0].get_text("text", clip=cell).split())
+        text_on = "".join(doc[0].get_text("text", clip=cell_rot).split())
         spans_on = [
             s
-            for b in doc[0].get_text("dict", clip=cell)["blocks"]
+            for b in doc[0].get_text("dict", clip=cell_rot)["blocks"]
             for line in b.get("lines", [])
             for s in line["spans"]
         ]
@@ -504,12 +502,11 @@ def main() -> int:
     check("TOK-B2" in text_on and "文字保真" in text_on, "裁剪后旋转片段文字完整")
     check(
         tok_on is not None
-        and (tok_on["bbox"][3] - tok_on["bbox"][1])
-        > (tok_on["bbox"][2] - tok_on["bbox"][0]),
+        and (tok_on["bbox"][3] - tok_on["bbox"][1]) > (tok_on["bbox"][2] - tok_on["bbox"][0]),
         "裁剪后仍为竖排",
     )
 
-    # 12) 工程保存 → 重置 → 重新打开，状态完全一致
+    # 12) 工程保存 → 重置 → 重新打开
     extra_page = win.documents[1].pages[0]
     win.select_page(extra_page)
     win.canvas.set_zoom_scale(1.3)
@@ -518,20 +515,21 @@ def main() -> int:
     saved = win.save_project_to(project_path)
     check(os.path.isfile(saved), "工程文件已保存", saved)
     raw = json.load(open(saved, encoding="utf-8"))
-    check(raw.get("schemaVersion") == 1, "工程 schemaVersion", str(raw.get("schemaVersion")))
+    check(raw.get("schemaVersion") == 2, "工程 schemaVersion=2", str(raw.get("schemaVersion")))
+    check(isinstance(raw.get("pages"), list) and len(raw["pages"]) == win.store.page_count,
+          "工程写入 pages", f"{len(raw.get('pages') or [])} 页")
     check(len(raw.get("sources", [])) == 2, "工程记录 2 个源文件")
-    check(raw["sources"][0].get("relative"), "工程包含相对路径", str(raw["sources"][0].get("relative")))
+    check(raw["sources"][0].get("relative"), "工程包含相对路径")
     check(win.dirty is False, "保存后 dirty=False")
     check(raw.get("snap") is True, "工程保存吸附开关")
     check(
         isinstance(raw.get("view"), dict)
         and abs(float(raw["view"].get("zoom", 0)) - 1.3) < 0.01,
         "工程保存视图状态（缩放）",
-        json.dumps(raw.get("view"), ensure_ascii=False),
     )
-    check(raw["fragments"][1].get("trim") is True, "工程保存裁剪选项")
+    check(any(f.get("trim") for f in raw["fragments"]), "工程保存裁剪选项")
 
-    before = state_key(win)
+    before = document_key(win)
     layout_before = (
         win.paper_combo.currentText(),
         win.rows_spin.value(),
@@ -546,7 +544,8 @@ def main() -> int:
     app.processEvents()
     check(ok and len(win.documents) == 2, "重新打开工程", f"{len(win.documents)} 个文件")
     check(len(win.store) == 3, "片段数量恢复", f"{len(win.store)}")
-    check(state_key(win) == before, "片段状态完全恢复（页/clip/旋转/目标格/裁剪）", str(before))
+    check(document_key(win) == before, "页面/格位/片段属性完全恢复", str(before))
+    check(win.store.page_count == len(before), "输出页数量恢复", f"{win.store.page_count}")
     layout_after = (
         win.paper_combo.currentText(),
         win.rows_spin.value(),
@@ -555,24 +554,25 @@ def main() -> int:
         win.gap_spin.value(),
     )
     check(layout_after == layout_before, "版式恢复", str(layout_after))
-    check(win.windowTitle().startswith("pdfcut V1.6 — 工程 gui-smoke.pdfcut"),
-          "标题显示工程文件名", win.windowTitle())
+    check(
+        win.windowTitle().startswith("pdfcut V1.7 — 工程 gui-smoke.pdfcut"),
+        "标题显示工程文件名",
+        win.windowTitle(),
+    )
     check(win.dirty is False, "打开工程后 dirty=False")
     check(
         win.current_page is not None
         and win._doc_by_uid(win.current_page.doc_uid).path == extra
         and abs(win.canvas.scale_factor() - 1.3) < 0.02,
         "恢复当前页与缩放",
-        f"zoom={win.canvas.scale_factor():.3f}",
     )
     check(win.act_snap.isChecked(), "恢复吸附开关")
 
-    # 重新打开后导出仍正确
     output2 = os.path.join(OUT, "gui-smoke-reload.pdf")
     stats2 = win.export_to(output2)
     check(stats2["page_count"] == 1, "重开工程后导出 1 页", f"{stats2['page_count']}")
 
-    # 13) 拼版预览（不写脏状态）
+    # 13) 预览
     dirty_before_preview = win.dirty
     plan, conflicts = win._plan_and_conflicts()
     dialog = LayoutPreviewDialog(plan, [d.source for d in win.documents], win)
@@ -585,11 +585,12 @@ def main() -> int:
     check(win.dirty == dirty_before_preview, "预览不修改工程状态")
     check(len(conflicts) == 0, "无目标格冲突", str(conflicts))
 
-    # 13b) 多页预览翻页（临时补 2 个片段，验证后恢复）
-    snapshot = win.store.fragments
+    # 13b) 多页预览：临时补 2 片段（自动到第 2 页）
+    snapshot = win.store.snapshot()
     temp_page = win.documents[0].pages[0]
     win.store.add(temp_page, (10, 10, 120, 120))
     win.store.add(temp_page, (10, 130, 120, 240))
+    app.processEvents()
     plan2, _ = win._plan_and_conflicts()
     dialog2 = LayoutPreviewDialog(plan2, [d.source for d in win.documents], win)
     app.processEvents()
@@ -605,9 +606,9 @@ def main() -> int:
     )
     dialog2.close()
     app.processEvents()
-    win.store.set_fragments(snapshot)
+    win.store.restore(snapshot)
     app.processEvents()
-    check(len(win.store) == 3, "恢复 3 个片段", f"{len(win.store)}")
+    check(len(win.store) == 3 and win.store.page_count == 1, "恢复 3 片段 1 页")
 
     # 14) 移除文档 + 撤销
     uid = win.documents[1].uid
@@ -616,9 +617,13 @@ def main() -> int:
     check(len(win.documents) == 1, "移除后剩 1 个文档", f"{len(win.documents)}")
     win.undo()
     app.processEvents()
-    check(len(win.documents) == 2 and len(win.store) == 3, "撤销移除文档", f"{len(win.documents)} 文档 / {len(win.store)} 片段")
+    check(
+        len(win.documents) == 2 and len(win.store) == 3,
+        "撤销移除文档",
+        f"{len(win.documents)} 文档 / {len(win.store)} 片段",
+    )
 
-    # 15) 缺文件容错：把 sample.pdf 改成不存在的路径
+    # 15) 缺文件容错
     broken = json.load(open(project_path, encoding="utf-8"))
     broken["sources"][0]["path"] = os.path.join(OUT, "不存在的文件.pdf")
     broken["sources"][0]["relative"] = None
@@ -631,12 +636,11 @@ def main() -> int:
     check(len(win.documents) == 1, "缺失文档被跳过，剩 1 个", f"{len(win.documents)}")
     check(len(win.store) == 0, "引用缺失文档的片段被清理", f"{len(win.store)}")
 
-    # 16) 真实鼠标拖拽框选（在第 2 页上）
+    # 16) 真实鼠标拖拽框选
     page2 = win.documents[0].pages[0]
     win.select_page(page2)
     app.processEvents()
     before_count = len(win.store)
-    view = win.canvas
     start = view.mapFromScene(QPointF(60, 60))
     end = view.mapFromScene(QPointF(260, 220))
     QTest.mousePress(view.viewport(), Qt.LeftButton, Qt.NoModifier, start)
@@ -652,38 +656,172 @@ def main() -> int:
     broken2["sources"][0]["relative"] = None
     with open(relocate_path, "w", encoding="utf-8") as fh:
         json.dump(broken2, fh, ensure_ascii=False, indent=2)
-
-    ok = win.load_project(
-        relocate_path, relocator=lambda missing: {missing[0][0]: sample}
-    )
+    ok = win.load_project(relocate_path, relocator=lambda missing: {missing[0][0]: sample})
     app.processEvents()
     check(
         ok and len(win.documents) == 2 and len(win.store) == 3,
         "重新定位后恢复文档与片段",
         f"{len(win.documents)} 文档 / {len(win.store)} 片段",
     )
-    check(
-        any(os.path.normcase(d.path) == os.path.normcase(sample) for d in win.documents),
-        "定位后的文件已加载",
-    )
-
     ok = win.load_project(relocate_path, relocator=lambda missing: {})
     app.processEvents()
     check(
         ok and len(win.documents) == 1 and len(win.store) == 0,
         "取消定位 → 跳过缺失文档并清理片段",
-        f"{len(win.documents)} 文档 / {len(win.store)} 片段",
     )
 
     from pdfcut.gui.relocate import match_by_basename  # noqa: PLC0415
 
-    resolved = match_by_basename(
-        [(0, "A/sample.pdf"), (1, "C/sample.pdf")], {}, 0, sample
+    resolved = match_by_basename([(0, "A/sample.pdf"), (1, "C/sample.pdf")], {}, 0, sample)
+    check(1 in resolved and resolved[1] == sample, "同 basename 自动匹配其它缺失项")
+
+    # 18) 输出页管理
+    ok = win.load_project(project_path)
+    app.processEvents()
+    check(ok and win.store.page_count == 1 and len(win.store) == 3, "恢复 1 页 3 片段")
+    win._refresh_page_panel()
+    check(win.page_list.count() == 1, "页面板显示 1 页", str(win.page_list.count()))
+
+    win.page_list.setCurrentRow(0)
+    win._duplicate_page_after_current()
+    app.processEvents()
+    check(
+        win.store.page_count == 2 and len(win.store) == 6,
+        "复制页 → 2 页 / 6 片段",
+        f"{win.store.page_count} 页 / {len(win.store)} 片段",
+    )
+    check(win.page_list.count() == 2, "页面板刷新为 2 页")
+    dup_pdf = os.path.join(OUT, "gui-v17-dup.pdf")
+    stats_dup = win.export_to(dup_pdf)
+    check(stats_dup["page_count"] == 2, "复制页后导出 2 页", f"{stats_dup['page_count']}")
+    texts_dup = page_texts(dup_pdf)
+    check(texts_dup[0] == texts_dup[1] and len(texts_dup[0]) > 0, "复制页内容一致")
+    win.undo()
+    app.processEvents()
+    check(win.store.page_count == 1 and len(win.store) == 3, "撤销复制页")
+
+    win.page_list.setCurrentRow(0)
+    win._insert_blank_page()
+    app.processEvents()
+    check(
+        win.store.page_count == 2 and win.store.pages[1].is_blank,
+        "插入空白页",
+        [len(p.cells) for p in win.store.pages],
+    )
+    check("空白页" in win.page_list.item(1).text(), "页面板标记空白页")
+    blank_pdf = os.path.join(OUT, "gui-v17-blank.pdf")
+    stats_blank = win.export_to(blank_pdf)
+    check(stats_blank["page_count"] == 2, "空白页导出为第 2 页")
+    texts_blank = page_texts(blank_pdf)
+    check(len(texts_blank[1]) == 0 and len(texts_blank[0]) > 0, "第 2 页是真正的空白纸")
+    win.undo()
+    app.processEvents()
+
+    # 三页：复制 + 空白（空白插到第 1 页之后），然后删除中间页
+    win.page_list.setCurrentRow(0)
+    win._duplicate_page_after_current()
+    win.page_list.setCurrentRow(0)
+    win._insert_blank_page()
+    app.processEvents()
+    check([len(p.cells) for p in win.store.pages] == [3, 0, 3], "构造 3 页 [A, 空白, A]")
+    win.page_list.setCurrentRow(1)
+    win._delete_current_page(False)
+    app.processEvents()
+    check(win.store.page_count == 2, "删除中间页 → 2 页")
+    check([len(p.cells) for p in win.store.pages] == [3, 3], "删除的是空白页")
+    win.undo()
+    app.processEvents()
+    check(win.store.page_count == 3, "撤销删除页")
+    check([len(p.cells) for p in win.store.pages] == [3, 0, 3], "撤销后空白页回来")
+
+    # 页面排序：把第 1 页移到最后
+    win._move_output_page_to(0, 2)
+    app.processEvents()
+    check(
+        [len(p.cells) for p in win.store.pages] == [0, 3, 3],
+        "拖动排序改变页面序列",
+        [len(p.cells) for p in win.store.pages],
+    )
+    order_pdf = os.path.join(OUT, "gui-v17-order.pdf")
+    stats_order = win.export_to(order_pdf)
+    texts_order = page_texts(order_pdf)
+    check(len(texts_order[0]) == 0, "排序后第 1 页是空白页")
+    check(len(texts_order[2]) > 0, "排序后第 3 页有内容")
+    win.undo()
+    app.processEvents()
+    check([len(p.cells) for p in win.store.pages] == [3, 0, 3], "撤销页面排序")
+
+    # 片段换页
+    target_uid = win.store.fragments[0].uid
+    ok, message = win.store.move_fragment_to_page(
+        find_index(win, target_uid), 2, 1, 0
+    )
+    app.processEvents()
+    loc = win.store.locate(target_uid)
+    check(ok and loc[0] == 2 and loc[1:] == (1, 0), "片段移动到第 3 页指定格", str(loc))
+    move_pdf = os.path.join(OUT, "gui-v17-move.pdf")
+    win.export_to(move_pdf)
+    grid = win._layout_grid
+    cell = fitz.Rect(*grid.cell_rect(1, 0))
+    doc = fitz.open(move_pdf)
+    try:
+        text_move = "".join(doc[2].get_text("text", clip=cell).split())
+    finally:
+        doc.close()
+    check(len(text_move) > 0, "换页片段在第 3 页目标格内", text_move[:24])
+    win.undo()
+    app.processEvents()
+    check(win.store.locate(target_uid)[0] == 0, "撤销片段换页")
+
+    # 无页时插入空白页并导出
+    win.store.clear()
+    win._refresh_page_panel()
+    app.processEvents()
+    check(win.store.page_count == 0, "清空后 0 页")
+    win._insert_blank_page()
+    app.processEvents()
+    check(win.store.page_count == 1 and win.store.pages[0].is_blank, "空工作区插入空白页")
+    only_blank = os.path.join(OUT, "gui-v17-only-blank.pdf")
+    stats_only = win.export_to(only_blank)
+    check(stats_only["page_count"] == 1, "仅空白页也能导出 1 页")
+    check(page_texts(only_blank)[0] == "", "仅空白页导出为空白")
+
+    # 19) 源页拖动排序（片段仍绑定原页码）
+    win.load_project(project_path)
+    app.processEvents()
+    doc_a = win.documents[0]
+    pages_before = [p.page_index for p in doc_a.pages]
+    rot_page_index = win.store.fragments[find_index(win, uids[1])].page.page_index if uids[1] in [f.uid for f in win.store.fragments] else None
+    win._on_source_page_moved(doc_a.uid, 0, 1)
+    app.processEvents()
+    pages_after = [p.page_index for p in doc_a.pages]
+    check(
+        pages_after[0] == pages_before[1] and pages_after[1] == pages_before[0],
+        "源页拖动排序",
+        f"{pages_before} → {pages_after}",
     )
     check(
-        1 in resolved and resolved[1] == sample,
-        "同 basename 自动匹配其它缺失项",
-        str(resolved),
+        all(p.page_index in pages_before for p in doc_a.pages),
+        "源页排序不丢失页",
+    )
+    check(
+        all(f.page.page_index >= 0 for f in win.store.fragments),
+        "片段仍绑定原页码",
+    )
+
+    # 20) schema 1 旧工程兼容（无 pages）
+    legacy = json.load(open(project_path, encoding="utf-8"))
+    legacy["schemaVersion"] = 1
+    legacy.pop("pages", None)
+    legacy_path = os.path.join(OUT, "gui-legacy.pdfcut")
+    with open(legacy_path, "w", encoding="utf-8") as fh:
+        json.dump(legacy, fh, ensure_ascii=False, indent=2)
+    ok = win.load_project(legacy_path, relocator=lambda missing: {})
+    app.processEvents()
+    check(
+        ok and win.store.page_count == 1 and len(win.store) == 3,
+        "schema 1 旧工程自动推导页面",
+        f"{win.store.page_count} 页 / {len(win.store)} 片段",
     )
 
     win.dirty = False

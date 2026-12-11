@@ -11,8 +11,8 @@ import os
 from dataclasses import dataclass, field
 from datetime import datetime
 
-SCHEMA_VERSION = 1
-SUPPORTED_VERSIONS = {1}
+SCHEMA_VERSION = 2
+SUPPORTED_VERSIONS = {1, 2}
 EXTENSION = ".pdfcut"
 
 
@@ -45,6 +45,8 @@ class Project:
     warnings: list[str] = field(default_factory=list)
     snap: bool = True
     view: dict | None = None
+    # V1.7：显式输出页，每页 cells = [(row, col, fragment 下标), ...]
+    pages: list[list[tuple[int, int, int]]] | None = None
 
 
 def _relative_to_source(path: str, base_dir: str) -> str | None:
@@ -62,10 +64,16 @@ def build_project(
     grid,
     snap: bool = True,
     view: dict | None = None,
+    pages=None,
 ) -> dict:
-    """把当前工作区序列化成 JSON 结构（不落盘）。"""
+    """把当前工作区序列化成 JSON 结构（不落盘）。
+
+    ``fragments`` 的顺序即工程里 fragments 数组的顺序；``pages`` 为
+    ``OutputPage`` 列表，cells 写为 ``[row, col, fragment 下标]``。
+    """
     base_dir = os.path.dirname(os.path.abspath(path))
     index_by_uid = {doc.uid: i for i, doc in enumerate(documents)}
+    fragment_index = {fragment.uid: i for i, fragment in enumerate(fragments)}
     sources = []
     for doc in documents:
         sources.append(
@@ -91,10 +99,21 @@ def build_project(
             }
         )
 
+    serial_pages = None
+    if pages is not None:
+        serial_pages = []
+        for page in pages:
+            cells = []
+            for (row, col) in sorted(page.cells):
+                uid = page.cells[(row, col)]
+                if uid in fragment_index:
+                    cells.append([row, col, fragment_index[uid]])
+            serial_pages.append({"cells": cells})
+
     return {
         "schemaVersion": SCHEMA_VERSION,
         "app": "pdfcut",
-        "appVersion": "1.6.0",
+        "appVersion": "1.7.0",
         "savedAt": datetime.now().isoformat(timespec="seconds"),
         "layout": {
             "paper": grid.paper_name,
@@ -107,6 +126,7 @@ def build_project(
         "view": view,
         "sources": sources,
         "fragments": frags,
+        "pages": serial_pages,
     }
 
 
@@ -236,5 +256,43 @@ def read_project(path: str) -> Project:
     project.snap = bool(snap) if isinstance(snap, bool) else True
     view = data.get("view")
     project.view = view if isinstance(view, dict) else None
+
+    raw_pages = data.get("pages")
+    if isinstance(raw_pages, list):
+        pages: list[list[tuple[int, int, int]]] = []
+        for page_index, raw_page in enumerate(raw_pages):
+            where = f"pages[{page_index}]"
+            if not isinstance(raw_page, dict):
+                project.warnings.append(f"{where} 格式不正确，已按空白页处理")
+                pages.append([])
+                continue
+            raw_cells = raw_page.get("cells", [])
+            if not isinstance(raw_cells, list):
+                project.warnings.append(f"{where}.cells 不是数组，已按空白页处理")
+                pages.append([])
+                continue
+            cells: list[tuple[int, int, int]] = []
+            for cell_index, raw_cell in enumerate(raw_cells):
+                if (
+                    not isinstance(raw_cell, (list, tuple))
+                    or len(raw_cell) != 3
+                    or any(isinstance(v, bool) or not isinstance(v, int) for v in raw_cell)
+                ):
+                    project.warnings.append(
+                        f"{where}.cells[{cell_index}] 格式不正确，已忽略"
+                    )
+                    continue
+                row, col, frag_index = (int(v) for v in raw_cell)
+                if not (0 <= frag_index < len(project.fragments)):
+                    project.warnings.append(
+                        f"{where}.cells[{cell_index}] 的片段下标 {frag_index} 越界，已忽略"
+                    )
+                    continue
+                cells.append((row, col, frag_index))
+            pages.append(cells)
+        project.pages = pages
+
+    if project.pages is None and version == 2:
+        project.warnings.append("工程缺少 pages，已按旧版规则自动分页")
 
     return project

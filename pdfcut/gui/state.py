@@ -1,15 +1,15 @@
-"""GUI 状态模型：源页引用、片段、文档。
+"""GUI 状态模型：源页引用、片段、输出页。
 
-这里只放"数据"，不碰 Qt 控件；导出所需的 FragmentSpec/Plan 由 :mod:`pdfcut.gui.export`
-从这些数据组装，保证 GUI 与 CLI 走同一条核心路径。
+V1.7 起输出页是显式对象：``OutputPage.cells`` 保存 ``(row, col) -> fragment uid``。
+片段本身是不可变值对象（含稳定 ``uid``），页面决定顺序与位置；导出严格按页面列表。
 
-V1.5 起用 ``doc_uid`` 标识文档（而不是列表下标），这样移除/恢复文档时片段引用
-不会失效；``doc_index`` 只在导出瞬间由列表顺序推导。
+撤销历史仍由 :class:`pdfcut.gui.mainwindow.MainWindow` 统一维护，
+快照通过 :meth:`FragmentStore.snapshot` / :meth:`FragmentStore.restore` 存取。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Iterable
 
 from PySide6.QtCore import QObject, Signal
@@ -36,13 +36,14 @@ class PageRef:
 
 @dataclass(frozen=True)
 class ClipFragment:
-    """一个框选片段：源页 + 裁剪矩形 + 旋转 + 可选目标格 + 裁剪留白选项。"""
+    """一个框选片段：源页 + 裁剪矩形 + 旋转 + 目标格 + 裁剪留白选项。"""
 
     page: PageRef
     clip: tuple[float, float, float, float]
     rotate: int = 0
     cell: tuple[int, int] | None = None
     trim: bool = False
+    uid: int = 0
 
     @property
     def width(self) -> float:
@@ -77,6 +78,29 @@ class ClipFragment:
 
     def with_trim(self, trim: bool) -> "ClipFragment":
         return replace(self, trim=bool(trim))
+
+
+@dataclass
+class OutputPage:
+    """一页输出：格位 → 片段 uid。空字典表示空白页。"""
+
+    cells: dict[tuple[int, int], int] = field(default_factory=dict)
+
+    @property
+    def is_blank(self) -> bool:
+        return not self.cells
+
+    def copy(self) -> "OutputPage":
+        return OutputPage(dict(self.cells))
+
+
+@dataclass(frozen=True)
+class StoreSnapshot:
+    """片段与页面的一次快照（撤销用）。"""
+
+    fragments: dict[int, ClipFragment]
+    pages: tuple[OutputPage, ...]
+    next_uid: int
 
 
 class DocumentItem:
@@ -114,46 +138,103 @@ class DocumentItem:
 
 
 class FragmentStore(QObject):
-    """片段列表（不可变值对象）。
-
-    撤销历史由 :class:`pdfcut.gui.mainwindow.MainWindow` 统一维护（文档与片段
-    需要在同一个快照里），这里只负责数据与变更信号。
-    """
+    """片段 + 输出页。"""
 
     changed = Signal()
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
-        self._fragments: list[ClipFragment] = []
+        self._by_uid: dict[int, ClipFragment] = {}
+        self._pages: list[OutputPage] = []
+        self._next_uid = 1
+        self._rows = 2
+        self._cols = 2
 
     # ------------------------------------------------------------------ 查询
 
     @property
+    def pages(self) -> tuple[OutputPage, ...]:
+        return tuple(self._pages)
+
+    @property
+    def page_count(self) -> int:
+        return len(self._pages)
+
+    @property
     def fragments(self) -> tuple[ClipFragment, ...]:
-        return tuple(self._fragments)
+        """按页面顺序（页序 + 格位行优先）排列的片段。"""
+        ordered: list[ClipFragment] = []
+        for page in self._pages:
+            for key in sorted(page.cells):
+                fragment = self._by_uid.get(page.cells[key])
+                if fragment is not None:
+                    ordered.append(fragment)
+        return tuple(ordered)
 
     def __len__(self) -> int:
-        return len(self._fragments)
+        return len(self._by_uid)
 
     def for_page(self, page: PageRef) -> list[tuple[int, ClipFragment]]:
-        """返回当前页上的片段（全局序号, 片段），用于画布绘制。"""
-        return [(i, f) for i, f in enumerate(self._fragments) if f.page == page]
+        """当前源页上的片段（索引与 ``fragments`` 顺序一致），用于画布。"""
+        return [(i, f) for i, f in enumerate(self.fragments) if f.page == page]
 
     def count_for_doc(self, doc_uid: int) -> int:
-        return sum(1 for f in self._fragments if f.page.doc_uid == doc_uid)
+        return sum(1 for f in self._by_uid.values() if f.page.doc_uid == doc_uid)
+
+    def locate(self, uid: int) -> tuple[int, int, int] | None:
+        """返回 (页号, 行, 列)；不在任何页时返回 None。"""
+        for page_index, page in enumerate(self._pages):
+            for (row, col), value in page.cells.items():
+                if value == uid:
+                    return page_index, row, col
+        return None
+
+    def page_fragment_count(self, page_index: int) -> int:
+        if not (0 <= page_index < len(self._pages)):
+            return 0
+        return len(self._pages[page_index].cells)
+
+    def fragments_on_page(self, page_index: int) -> list[tuple[tuple[int, int], ClipFragment]]:
+        if not (0 <= page_index < len(self._pages)):
+            return []
+        items = []
+        for key in sorted(self._pages[page_index].cells):
+            uid = self._pages[page_index].cells[key]
+            fragment = self._by_uid.get(uid)
+            if fragment is not None:
+                items.append((key, fragment))
+        return items
+
+    # ------------------------------------------------------------------ 网格
+
+    def set_grid(self, rows: int, cols: int) -> None:
+        self._rows = max(1, int(rows))
+        self._cols = max(1, int(cols))
+
+    @property
+    def grid(self) -> tuple[int, int]:
+        return self._rows, self._cols
+
+    def _first_empty(self, page_index: int) -> tuple[int, int] | None:
+        if not (0 <= page_index < len(self._pages)):
+            return None
+        page = self._pages[page_index]
+        for row in range(self._rows):
+            for col in range(self._cols):
+                if (row, col) not in page.cells:
+                    return row, col
+        return None
 
     # ------------------------------------------------------------------ 变更
 
     def _commit(self) -> None:
         self.changed.emit()
 
-    def set_fragments(self, fragments: Iterable[ClipFragment]) -> None:
-        """整体替换（撤销/恢复工程用）。"""
-        self._fragments = list(fragments)
-        self._commit()
+    def _set_fragment(self, fragment: ClipFragment) -> None:
+        self._by_uid[fragment.uid] = fragment
 
     def add(self, page: PageRef, clip: Iterable[float]) -> ClipFragment | None:
-        """添加一个片段；矩形非法（过小/空）时返回 None。"""
+        """添加片段到最后一页的第一个空格；无页或已满时新建一页。"""
         x0, y0, x1, y1 = (float(v) for v in clip)
         x0, x1 = sorted((x0, x1))
         y0, y1 = sorted((y0, y1))
@@ -163,34 +244,63 @@ class FragmentStore(QObject):
         y1 = max(0.0, min(y1, page.height))
         if x1 - x0 < 1.0 or y1 - y0 < 1.0:
             return None
-        fragment = ClipFragment(page=page, clip=(x0, y0, x1, y1))
-        self._fragments.append(fragment)
+
+        uid = self._next_uid
+        self._next_uid += 1
+        fragment = ClipFragment(page=page, clip=(x0, y0, x1, y1), uid=uid)
+        self._by_uid[uid] = fragment
+
+        slot = None
+        if self._pages:
+            slot = self._first_empty(len(self._pages) - 1)
+        if slot is None:
+            self._pages.append(OutputPage())
+            slot = (0, 0)
+        self._pages[-1].cells[slot] = uid
+        self._set_fragment(fragment.with_cell(slot))
         self._commit()
-        return fragment
+        return self._by_uid[uid]
 
     def remove(self, index: int) -> None:
-        if not (0 <= index < len(self._fragments)):
+        ordered = self.fragments
+        if not (0 <= index < len(ordered)):
             return
-        del self._fragments[index]
+        uid = ordered[index].uid
+        for page in self._pages:
+            for key, value in list(page.cells.items()):
+                if value == uid:
+                    del page.cells[key]
+        self._by_uid.pop(uid, None)
         self._commit()
 
     def move(self, index: int, delta: int) -> int:
-        """把片段上/下移一格，返回新下标。"""
+        """与相邻片段交换位置（同页或跨页），返回片段的新索引。"""
+        ordered = self.fragments
         target = index + delta
-        if not (0 <= index < len(self._fragments)) or not (
-            0 <= target < len(self._fragments)
-        ):
+        if not (0 <= index < len(ordered)) or not (0 <= target < len(ordered)):
             return index
-        item = self._fragments.pop(index)
-        self._fragments.insert(target, item)
+        first, second = ordered[index], ordered[target]
+        loc_first = self.locate(first.uid)
+        loc_second = self.locate(second.uid)
+        if loc_first is None or loc_second is None:
+            return index
+        p1, r1, c1 = loc_first
+        p2, r2, c2 = loc_second
+        self._pages[p1].cells[(r1, c1)] = second.uid
+        self._pages[p2].cells[(r2, c2)] = first.uid
+        self._set_fragment(first.with_cell((r2, c2)))
+        self._set_fragment(second.with_cell((r1, c1)))
         self._commit()
-        return target
+        for i, fragment in enumerate(self.fragments):
+            if fragment.uid == first.uid:
+                return i
+        return index
 
     def set_clip(self, index: int, clip) -> bool:
-        """替换片段矩形（自动夹到页面内）；矩形过小则拒绝。"""
-        if not (0 <= index < len(self._fragments)):
+        ordered = self.fragments
+        if not (0 <= index < len(ordered)):
             return False
-        fragment = self._fragments[index]
+        fragment = ordered[index]
         x0, y0, x1, y1 = (float(v) for v in clip)
         x0, x1 = sorted((x0, x1))
         y0, y1 = sorted((y0, y1))
@@ -202,15 +312,15 @@ class FragmentStore(QObject):
             return False
         if (x0, y0, x1, y1) == fragment.clip:
             return True
-        self._fragments[index] = fragment.with_clip((x0, y0, x1, y1))
+        self._set_fragment(fragment.with_clip((x0, y0, x1, y1)))
         self._commit()
         return True
 
     def translate(self, index: int, dx: float, dy: float) -> bool:
-        """平移片段（保持尺寸），夹在页面内。"""
-        if not (0 <= index < len(self._fragments)):
+        ordered = self.fragments
+        if not (0 <= index < len(ordered)):
             return False
-        fragment = self._fragments[index]
+        fragment = ordered[index]
         x0, y0, x1, y1 = fragment.clip
         width, height = x1 - x0, y1 - y0
         new_x0 = min(max(0.0, x0 + dx), max(0.0, fragment.page.width - width))
@@ -218,45 +328,228 @@ class FragmentStore(QObject):
         new_clip = (new_x0, new_y0, new_x0 + width, new_y0 + height)
         if new_clip == fragment.clip:
             return False
-        self._fragments[index] = fragment.with_clip(new_clip)
+        self._set_fragment(fragment.with_clip(new_clip))
         self._commit()
         return True
 
     def set_trim(self, index: int, trim: bool) -> None:
-        if not (0 <= index < len(self._fragments)):
+        ordered = self.fragments
+        if not (0 <= index < len(ordered)):
             return
-        fragment = self._fragments[index]
+        fragment = ordered[index]
         if fragment.trim == bool(trim):
             return
-        self._fragments[index] = fragment.with_trim(trim)
+        self._set_fragment(fragment.with_trim(trim))
         self._commit()
 
     def set_trim_all(self, trim: bool) -> None:
-        if not any(f.trim != bool(trim) for f in self._fragments):
+        if not any(f.trim != bool(trim) for f in self._by_uid.values()):
             return
-        self._fragments = [f.with_trim(trim) for f in self._fragments]
+        for uid, fragment in list(self._by_uid.items()):
+            self._by_uid[uid] = fragment.with_trim(trim)
         self._commit()
 
     def rotate(self, index: int, degrees: int = 90) -> None:
-        if not (0 <= index < len(self._fragments)):
+        ordered = self.fragments
+        if not (0 <= index < len(ordered)):
             return
-        self._fragments[index] = self._fragments[index].with_rotate(
-            self._fragments[index].rotate + degrees
-        )
+        fragment = ordered[index]
+        self._set_fragment(fragment.with_rotate(fragment.rotate + degrees))
         self._commit()
 
-    def set_cell(self, index: int, cell: tuple[int, int] | None) -> None:
-        if not (0 <= index < len(self._fragments)):
-            return
-        self._fragments[index] = self._fragments[index].with_cell(cell)
+    # ---- 位置/页面 ---------------------------------------------------------
+
+    def place(self, uid: int, page_index: int, row: int, col: int) -> tuple[bool, str]:
+        """把片段放到指定页/格；冲突时与占位片段交换。"""
+        loc = self.locate(uid)
+        if loc is None:
+            return False, "片段不在任何页面"
+        if not (0 <= page_index < len(self._pages)):
+            return False, "目标页不存在"
+        if not (0 <= row < self._rows and 0 <= col < self._cols):
+            return False, f"目标格 ({row},{col}) 超出 {self._rows}×{self._cols} 网格"
+        page = self._pages[page_index]
+        occupant = page.cells.get((row, col))
+        if occupant == uid:
+            return True, "位置未变"
+        source_page, source_row, source_col = loc
+        if occupant is not None:
+            # 交换：占位片段回到源位置
+            self._pages[source_page].cells[(source_row, source_col)] = occupant
+            self._set_fragment(self._by_uid[occupant].with_cell((source_row, source_col)))
+            page.cells[(row, col)] = uid
+            self._set_fragment(self._by_uid[uid].with_cell((row, col)))
+            self._commit()
+            return True, "与目标格片段交换"
+        page.cells[(row, col)] = uid
+        if (source_page, source_row, source_col) != (page_index, row, col):
+            del self._pages[source_page].cells[(source_row, source_col)]
+        self._set_fragment(self._by_uid[uid].with_cell((row, col)))
         self._commit()
+        return True, "已移动"
+
+    def set_cell(self, index: int, cell: tuple[int, int] | None) -> bool:
+        """把片段移到当前页的指定格（None = 该页第一个空格）。"""
+        ordered = self.fragments
+        if not (0 <= index < len(ordered)):
+            return False
+        fragment = ordered[index]
+        loc = self.locate(fragment.uid)
+        if loc is None:
+            return False
+        page_index = loc[0]
+        if cell is None:
+            slot = self._first_empty(page_index)
+            if slot is None:
+                return False
+            ok, _ = self.place(fragment.uid, page_index, slot[0], slot[1])
+            return ok
+        ok, _ = self.place(fragment.uid, page_index, cell[0], cell[1])
+        return ok
+
+    def move_fragment_to_page(
+        self, index: int, page_index: int, row: int, col: int
+    ) -> tuple[bool, str]:
+        ordered = self.fragments
+        if not (0 <= index < len(ordered)):
+            return False, "片段不存在"
+        return self.place(ordered[index].uid, page_index, row, col)
+
+    # ---- 页面操作 ---------------------------------------------------------
+
+    def add_blank_page(self, index: int | None = None) -> int:
+        at = len(self._pages) if index is None else max(0, min(index, len(self._pages)))
+        self._pages.insert(at, OutputPage())
+        self._commit()
+        return at
+
+    def duplicate_page(self, page_index: int, insert_after: bool = True) -> int:
+        """深拷贝一页的片段与格位，插入到该页之后（或之前）。"""
+        if not (0 <= page_index < len(self._pages)):
+            return page_index
+        source = self._pages[page_index]
+        cells: dict[tuple[int, int], int] = {}
+        for key, uid in source.cells.items():
+            fragment = self._by_uid.get(uid)
+            if fragment is None:
+                continue
+            new_uid = self._next_uid
+            self._next_uid += 1
+            self._by_uid[new_uid] = replace(fragment, uid=new_uid, cell=key)
+            cells[key] = new_uid
+        at = page_index + 1 if insert_after else page_index
+        self._pages.insert(at, OutputPage(cells))
+        self._commit()
+        return at
+
+    def remove_page(self, page_index: int) -> list[int]:
+        """删除一页及其实例；返回被移除的片段 uid。"""
+        if not (0 <= page_index < len(self._pages)):
+            return []
+        page = self._pages.pop(page_index)
+        removed = list(page.cells.values())
+        for uid in removed:
+            self._by_uid.pop(uid, None)
+        self._commit()
+        return removed
+
+    def remove_doc_fragments(self, doc_uid: int) -> int:
+        """移除某个源文档的全部片段（移除文档时使用）。"""
+        uids = [uid for uid, f in self._by_uid.items() if f.page.doc_uid == doc_uid]
+        if not uids:
+            return 0
+        for page in self._pages:
+            for key, value in list(page.cells.items()):
+                if value in uids:
+                    del page.cells[key]
+        for uid in uids:
+            self._by_uid.pop(uid, None)
+        self._commit()
+        return len(uids)
+
+    def move_page(self, from_index: int, to_index: int) -> int:
+        if not (0 <= from_index < len(self._pages)):
+            return from_index
+        to_index = max(0, min(to_index, len(self._pages) - 1))
+        if from_index == to_index:
+            return from_index
+        page = self._pages.pop(from_index)
+        self._pages.insert(to_index, page)
+        self._commit()
+        return to_index
+
+    def reflow(self) -> int:
+        """网格变小后，把越界格移到空格或新页；返回移动的片段数。"""
+        moved = 0
+        overflow: list[int] = []
+        for page in self._pages:
+            for (row, col), uid in list(page.cells.items()):
+                if row >= self._rows or col >= self._cols:
+                    del page.cells[(row, col)]
+                    overflow.append(uid)
+        for uid in overflow:
+            slot = None
+            for page_index in range(len(self._pages)):
+                slot = self._first_empty(page_index)
+                if slot is not None:
+                    self._pages[page_index].cells[slot] = uid
+                    break
+            if slot is None:
+                self._pages.append(OutputPage())
+                self._pages[-1].cells[(0, 0)] = uid
+            self._set_fragment(self._by_uid[uid].with_cell(slot or (0, 0)))
+            moved += 1
+        if moved:
+            self._commit()
+        return moved
+
+    # ------------------------------------------------------------------ 撤销
+
+    def snapshot(self) -> StoreSnapshot:
+        return StoreSnapshot(
+            fragments=dict(self._by_uid),
+            pages=tuple(page.copy() for page in self._pages),
+            next_uid=self._next_uid,
+        )
+
+    def restore(self, snapshot: StoreSnapshot) -> None:
+        self._by_uid = dict(snapshot.fragments)
+        self._pages = [page.copy() for page in snapshot.pages]
+        self._next_uid = snapshot.next_uid
+        self._commit()
+
+    # ------------------------------------------------------------------ 工程
+
+    def load_state(
+        self,
+        fragments: list[ClipFragment],
+        pages: list[OutputPage] | None,
+        grid: tuple[int, int] = (2, 2),
+    ) -> None:
+        """从工程/推导结果重建；pages 为 None 时按旧逻辑自动分页。"""
+        self.set_grid(*grid)
+        self._by_uid = {f.uid: f for f in fragments}
+        if pages is None:
+            from .export import pages_from_placements
+
+            pages = pages_from_placements(fragments, self._rows, self._cols)
+        self._pages = [page.copy() for page in pages]
+        self._next_uid = max(self._by_uid, default=0) + 1
+        self._commit()
+
+    def set_fragments(self, fragments: Iterable[ClipFragment]) -> None:
+        """兼容旧调用：整体替换片段，并按当前网格自动分页。"""
+        items = list(fragments)
+        self.load_state(items, None, (self._rows, self._cols))
 
     def clear(self) -> None:
-        if not self._fragments:
+        if not self._by_uid and not self._pages:
             return
-        self._fragments.clear()
+        self._by_uid.clear()
+        self._pages.clear()
         self._commit()
 
     def reset(self) -> None:
-        """清空片段（关闭工作区时使用），不发 changed 信号。"""
-        self._fragments.clear()
+        """清空片段与页面（关闭工作区时使用），不发 changed 信号。"""
+        self._by_uid.clear()
+        self._pages.clear()
