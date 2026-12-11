@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 import sys
 
-from PySide6.QtGui import QFont, QFontDatabase
+from PySide6.QtGui import QFont, QFontDatabase, QIcon
 from PySide6.QtWidgets import QApplication
 
 from .mainwindow import MainWindow
@@ -20,6 +20,19 @@ _FONT_CANDIDATES = (
     r"C:\Windows\Fonts\simhei.ttf",
     r"C:\Windows\Fonts\simsun.ttc",
 )
+
+
+def resource_path(name: str) -> str:
+    """打包（PyInstaller onefile）或源码运行时定位随附资源。"""
+    base = getattr(sys, "_MEIPASS", None)
+    if base is None:
+        base = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    return os.path.join(base, name)
+
+
+def app_icon() -> QIcon:
+    path = resource_path(os.path.join("assets", "PDFCut.ico"))
+    return QIcon(path) if os.path.isfile(path) else QIcon()
 
 
 def _install_ui_font(app: QApplication) -> None:
@@ -42,8 +55,11 @@ def create_app(argv: list[str] | None = None) -> QApplication:
     if app is None:
         app = QApplication(list(argv) if argv is not None else sys.argv[:1])
     app.setApplicationName("pdfcut")
-    app.setApplicationVersion("1.8.0")
+    app.setApplicationVersion("2.0.0")
     app.setStyle("Fusion")
+    icon = app_icon()
+    if not icon.isNull():
+        app.setWindowIcon(icon)
     _install_ui_font(app)
     return app
 
@@ -54,6 +70,7 @@ def create_window(
     """创建（不显示）主窗口，测试与截图用。"""
     app = create_app()
     window = MainWindow()
+    window.setWindowIcon(app.windowIcon())
     window.resize(*size)
     if paths:
         window.load_files(list(paths))
@@ -63,6 +80,7 @@ def create_window(
 def run(paths: list[str] | None = None) -> int:
     app = create_app()
     window = MainWindow()
+    window.setWindowIcon(app.windowIcon())
     if paths:
         window.load_files(list(paths))
     window.show()

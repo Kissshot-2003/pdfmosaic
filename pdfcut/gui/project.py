@@ -119,7 +119,7 @@ def build_project(
     return {
         "schemaVersion": SCHEMA_VERSION,
         "app": "pdfcut",
-        "appVersion": "1.9.0",
+        "appVersion": "2.0.0",
         "savedAt": datetime.now().isoformat(timespec="seconds"),
         "layout": {
             "paper": grid.paper_name,

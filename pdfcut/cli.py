@@ -504,7 +504,31 @@ def cmd_gui(args: argparse.Namespace) -> int:
     return run(args.inputs)
 
 
+def _ensure_console() -> None:
+    """windowed 打包（无控制台）时，非 GUI 子命令尝试附加父进程控制台。"""
+    if os.name != "nt":
+        return
+    if sys.stdout is not None:
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.kernel32.AttachConsole(-1)  # ATTACH_PARENT_PROCESS
+        handle = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
+        sys.stdout = handle
+        sys.stderr = handle
+    except Exception:  # noqa: BLE001 - 无控制台时静默降级
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # 无参数（双击 exe）→ 直接启动 GUI
+    if not argv:
+        argv = ["gui"]
+    # windowed 打包下 stdout 为 None；非 GUI 子命令尝试附加父进程控制台
+    if argv and argv[0] != "gui":
+        _ensure_console()
     parser = build_parser()
     args = parser.parse_args(argv)
     try:

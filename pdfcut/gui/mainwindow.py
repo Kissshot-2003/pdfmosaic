@@ -68,8 +68,8 @@ from .state import (
 )
 from .thumbs import fragment_pixmap, page_pixmap
 
-APP_VERSION = "1.8.0"
-WINDOW_TITLE = "pdfcut V1.8"
+APP_VERSION = "2.0.0"
+WINDOW_TITLE = "pdfcut V2.0"
 
 HINT_TEXT = "打开 PDF（Ctrl+O 或拖入窗口）后，在页面上拖动框选片段"
 
@@ -2405,16 +2405,21 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(message)
 
     def _about(self) -> None:
+        import platform
+
+        import fitz
+        from PySide6 import __version__ as pyside_version
+        from PySide6.QtCore import qVersion
+
         QMessageBox.about(
             self,
             "关于 pdfcut",
-            "pdfcut V1.5（GUI）\n\n"
-            "固定网格 + 框选多区域：把 PDF 页面切成矩形块，按网格重排到新纸张，"
-            "全程矢量复制、不栅格化。\n\n"
-            "V1.5 新增：工程文件（.pdfcut）保存/打开、移除文档（可撤销）、"
-            "片段旋转、手动目标格、拼版预览。\n\n"
-            "导出复用 V0 的 planning / engine 核心，与命令行结果一致。\n"
-            "PySide6 / PyMuPDF",
+            f"pdfcut {APP_VERSION}\n\n"
+            "块级切割重组：框选矩形 → 按网格重排到新纸张，全程矢量复制、不栅格化。\n"
+            "支持页内偏移/缩放、显式输出页、模板、批量处理与工程文件。\n\n"
+            f"PyMuPDF {fitz.version[0]}（MuPDF {fitz.version[1]}）\n"
+            f"PySide6 {pyside_version} / Qt {qVersion()}\n"
+            f"Python {platform.python_version()}",
         )
 
     # ------------------------------------------------------------------ 事件

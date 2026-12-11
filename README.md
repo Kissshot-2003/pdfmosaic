@@ -1,7 +1,11 @@
-# pdfcut —— PDF 块级切割重组工具（V1.9）
+# pdfcut —— PDF 块级切割重组工具（V2.0）
 
 把 PDF 页面切成若干矩形块，再按网格重新排到新的纸张上，导出新的 PDF。
 **全程矢量复制，不栅格化**：文字仍可提取/搜索，线条仍是矢量路径，图片保持原始对象。
+
+> **直接运行（Windows）**：双击 [`dist\PDFCut.exe`](dist/PDFCut.exe) 打开图形界面（单文件、无需安装）。
+> 第一次使用请看 **[用户指南](docs/USER-GUIDE.md)**；命令行示例：`PDFCut.exe batch a.pdf b.pdf --template a4-2x2 -o out`。
+> 从源码运行：`python -m pdfcut gui`。
 
 - **V0（CLI）**：均分切割 / JSON 自定义矩形，批量处理，可脚本化；
 - **V1（GUI）**：PySide6 桌面界面，**框选任意矩形** + 固定网格排版，实时预览与导出；
@@ -9,7 +13,8 @@
 - **V1.6（GUI）**：**片段可拖动/8 手柄缩放**、方向键微调、**吸附**、**旋转后裁剪留白**、缺文件重新定位；
 - **V1.7（GUI）**：**显式输出页**——复制页、插入空白页、删除/排序、片段换页、源页拖动排序；
 - **V1.8**：版式模板（内置 5 个）、GUI/CLI 批量切割、合并输出；
-- **V1.9**：**页内微调**——片段偏移/缩放、可编辑拼版预览（拖动/角缩放/吸附/双击重置）、越界裁剪。
+- **V1.9**：**页内微调**——片段偏移/缩放、可编辑拼版预览（拖动/角缩放/吸附/双击重置）、越界裁剪；
+- **V2.0**：**打包为单文件 `PDFCut.exe`**（无控制台，支持子命令透传）、应用图标、用户指南。
 
 ```
 输入：A 页 + B 页           框选/切割               按 2x2 网格重排到 A4
@@ -465,15 +470,18 @@ pdf-cut-layout/
 │     ├─ state.py            PageRef / ClipFragment / OutputPage / FragmentStore（快照撤销）
 │     ├─ thumbs.py           页面与片段缩略图（show_pdf_page(clip, rotate) 渲染）
 │     ├─ export.py           显式页面 → Plan（保留空白页）→ engine 导出；旧工程页面推导
-│     ├─ project.py          .pdfcut 工程文件 JSON 读写与校验（schema 2）
+│     ├─ project.py          .pdfcut 工程文件 JSON 读写与校验（schema 3）
 │     ├─ relocate.py         缺文件重新定位对话框与同名匹配
 │     ├─ batch_dialog.py     批量处理对话框（文件/模板/进度/汇总）
-│     ├─ layout_preview.py   拼版预览对话框（临时 PDF 逐页缩略图）
+│     ├─ layout_preview.py   可编辑拼版预览（内容跟随选框、吸附、撤销）
 │     └─ preview.py          导出后第 1 页预览对话框
+├─ assets/                  应用图标（PDFCut.ico / PNG）与生成脚本 make_icon.py
 ├─ templates/                内置版式模板（a4-2x2 / a4-3x3 / a4-2x1 / a3-4x4 / a4-10up）
+├─ PDFCut.spec               PyInstaller 打包配置（onefile / windowed / 图标 / 数据）
 ├─ docs/
 │  ├─ PLAN.md                数据模型、坐标系统、旋转页、限制、路线、风险（V0 设计）
 │  ├─ V1-PLAN.md             GUI 布局、交互、状态模型、与 V0 接口（V1 设计）
+│  ├─ USER-GUIDE.md          **用户指南**（安装/流程/批量/工程/快捷键/FAQ）
 │  ├─ VERIFY.md              V0 实测记录（命令 + 输出 + 预览图）
 │  ├─ VERIFY-V1.md           V1 实测记录（命令 + 截图 + 测试结果）
 │  ├─ VERIFY-V1.5.md         V1.5 实测记录（工程往返/旋转/预览/缺文件）
@@ -481,11 +489,13 @@ pdf-cut-layout/
 │  ├─ VERIFY-V1.7.md         V1.7 实测记录（输出页管理/换页/排序/迁移）
 │  ├─ VERIFY-V1.8.md         V1.8 实测记录（模板/批量/缩略图缓存/插入线）
 │  ├─ VERIFY-V1.9.md         V1.9 实测记录（偏移/缩放/可编辑预览/越界裁剪）
+│  ├─ VERIFY-V2.0.md         V2.0 实测记录（打包/子命令/用户指南）
 │  ├─ gui-main.png           V1.9 主窗口截图（偏移/缩放属性行）
 │  ├─ gui-pages.png          页面板截图（复制/空白/排序）
 │  ├─ gui-batch.png          批量处理对话框截图
 │  ├─ gui-preview.png        拼版预览对话框截图（旧只读版）
-│  └─ gui-preview-edit.png   可编辑拼版预览截图
+│  ├─ gui-preview-edit.png   可编辑拼版预览截图
+│  └─ gui-v2.png             **PDFCut.exe 实际运行截图（V2.0）**
 ├─ samples/                  测试 PDF 与 JSON 示例
 │  ├─ sample.pdf             2 页 A4：中文/矩形/线条/图片，四象限标记
 │  ├─ extra.pdf              1 页横向，用于多文件测试
@@ -498,6 +508,7 @@ pdf-cut-layout/
 │  ├─ verify.py              输出自检（页数/尺寸/文字/边界/未栅格化）
 │  ├─ smoke.py               24 个端到端用例（成功 + 错误 + batch/模板）
 │  └─ gui_smoke.py           159 项 GUI offscreen 冒烟（编辑/吸附/页面/模板/批量/页内微调）
+├─ dist/                     PDFCut.exe 构建产物（.gitignore 排除，需自行构建）
 └─ out/                      运行产物（可随时删除）
 ```
 
@@ -505,7 +516,7 @@ pdf-cut-layout/
 
 ```powershell
 python tests\smoke.py       # V0 CLI + batch/模板：24/24
-python tests\gui_smoke.py   # V1.9 GUI（offscreen）：159/159，输出 out/gui-smoke*.pdf / *.pdfcut
+python tests\gui_smoke.py   # V2.0 GUI（offscreen）：159/159，输出 out/gui-smoke*.pdf / *.pdfcut
 python -m pdfcut cut samples\sample.pdf --cut 2x2 --layout 2x2 --paper A4 `
     -o out\sample-2x2-A4.pdf --dump-plan out\sample-2x2-A4.plan.json
 python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.plan.json
@@ -566,3 +577,20 @@ V1.9 已交付页内偏移/缩放与可编辑预览。下一步：
 5. **V2 能力**：跨页拆片、注释/链接迁移、自动检测页眉页脚与分栏、批量作业报告。
 
 详细路线与风险清单见 [`docs/PLAN.md`](docs/PLAN.md) §10–§12、[`docs/V1-PLAN.md`](docs/V1-PLAN.md)。
+
+## 13. 打包为 Windows 程序（PDFCut.exe）
+
+```powershell
+python -m pip install "pyinstaller>=6.22"
+python assets\make_icon.py          # 生成 assets\PDFCut.ico（已随仓库提供）
+python -m PyInstaller PDFCut.spec   # 输出 dist\PDFCut.exe
+```
+
+- 产物：`dist\PDFCut.exe`，**onefile + windowed**，约 **72.8 MiB**（76,362,407 字节）；
+- 无参数双击 → 启动 GUI；`PDFCut.exe gui / batch / cut / info / preview …` 子命令透传；
+- 非 GUI 子命令在无控制台环境下会尝试 `AttachConsole` 附加当前命令行窗口，输出可见；
+- `PDFCut.spec` 已固定：图标、`templates/` 与 `assets/` 数据、`pdfcut` 全部子模块，
+  并排除 `torch/pandas/numpy/matplotlib/scipy/PIL/IPython` 等无关模块
+  （避免环境里损坏的第三方库触发 PyInstaller hook 失败）；
+- `build/`、`dist/` 已加入 `.gitignore`，spec 保留可复现构建；
+- 重新构建前建议删除 `build/`、`dist/`（spec 已带 `--clean` 效果需手动清理）。
