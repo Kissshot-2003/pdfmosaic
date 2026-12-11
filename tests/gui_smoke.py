@@ -20,6 +20,33 @@ import sys
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+
+def setup_console() -> None:
+    """让 GBK 控制台也能完整跑完测试。
+
+    Windows 默认 PowerShell 是代码页 936，打印 ``↻``（U+21BB）等字符会抛
+    ``UnicodeEncodeError``。这里把输出流改成 UTF-8 + ``errors="replace"``；
+    若直接连真实控制台（isatty），同时把控制台代码页切到 65001，中文和符号都正常。
+    """
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+    if os.name == "nt" and getattr(sys.stdout, "isatty", lambda: False)():
+        try:
+            import ctypes
+
+            ctypes.windll.kernel32.SetConsoleOutputCP(65001)
+        except Exception:  # noqa: BLE001 - 改代码页失败不影响功能
+            pass
+
+
+setup_console()
+
 import fitz  # noqa: E402
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, Qt, QUrl  # noqa: E402
 from PySide6.QtGui import QDragEnterEvent, QDropEvent  # noqa: E402

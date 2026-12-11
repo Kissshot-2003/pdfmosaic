@@ -255,3 +255,82 @@ V0 输出仍为 8 片段 → 2 页 A4，每页 595.28×841.89pt、167 字符、�
 4. **撤销无法覆盖文档移除**：撤销快照升级为 `(documents, fragments)` 二元组，文档与片段在同一个历史栈里。
 5. **旋转缩略图缓存未跟随**：缩略图缓存 key 增加 `rotate`，旋转后列表图标即时更新；`thumbs.fragment_pixmap` 也传 `rotate`，与导出同参数。
 6. **`rotate` 的定位语义**：用纯色矩形探针确认 `show_pdf_page(rotate=90, keep_proportion=True)` 会按旋转后的宽高比等比缩放并居中，不会裁切（`tests` 里用 bbox 宽高互换断言）。
+
+---
+
+## 11. GBK 控制台兼容性修复
+
+### 11.1 问题复现
+
+在默认中文 Windows PowerShell（代码页 936）中，不设置 `PYTHONIOENCODING` 直接运行：
+
+```powershell
+chcp
+# 活动代码页: 936
+python -c "import sys; print(sys.stdout.encoding)"
+# gbk
+
+python tests\gui_smoke.py
+```
+
+修复前报错：
+
+```
+UnicodeEncodeError: 'gbk' codec can't encode character '\u21bb' in position 29:
+illegal multibyte sequence
+```
+
+触发点是 `check()` 打印旋转片段详情 `200×240 pt · ↻90°` 中的 `↻`（U+21BB，不在 GBK 字符集）。
+
+### 11.2 修复
+
+`tests/gui_smoke.py`、`tests/smoke.py`、`tests/verify.py` 入口统一调用 `setup_console()`：
+
+```python
+for stream in (sys.stdout, sys.stderr):
+    stream.reconfigure(encoding="utf-8", errors="replace")
+if os.name == "nt" and sys.stdout.isatty():
+    ctypes.windll.kernel32.SetConsoleOutputCP(65001)   # 真实控制台：中文与符号都可读
+```
+
+- 管道/重定向时只改编码与错误处理，不碰控制台代码页；
+- 直接连控制台时把代码页切到 65001，`↻` 与中文都能正常显示；
+- 不依赖用户设置 `PYTHONIOENCODING` / `PYTHONUTF8`。
+
+### 11.3 实测（清除两个环境变量后）
+
+```powershell
+Remove-Item Env:PYTHONIOENCODING -ErrorAction SilentlyContinue
+Remove-Item Env:PYTHONUTF8 -ErrorAction SilentlyContinue
+python tests\gui_smoke.py
+```
+
+```
+[PASS] 移除后剩 1 个文档：1
+[PASS] 撤销移除文档：2 文档 / 3 片段
+[PASS] 缺文件时工程仍可打开（不崩溃）
+[PASS] 缺失文档被跳过，剩 1 个：1
+[PASS] 引用缺失文档的片段被清理：0
+[PASS] 鼠标拖拽框选（真实事件链）：1
+
+全部通过
+exit=0
+```
+
+`↻90°` 一行也正常打印：
+
+```
+[PASS] 列表显示旋转标记：200×240 pt · ↻90°
+```
+
+另两个脚本同环境重跑：
+
+```
+python tests\smoke.py
+# 18/18 个用例通过（exit=0）
+
+python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.plan.json
+# 结果：全部 17 项通过（exit=0）
+```
+
+脚本自身再次确认环境确为 GBK：`python -c "import sys; print(sys.stdout.encoding)"` → `gbk`。

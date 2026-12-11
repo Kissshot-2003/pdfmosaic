@@ -19,6 +19,28 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "out")
 SAMPLES = os.path.join(ROOT, "samples")
 
+
+def setup_console() -> None:
+    """GBK 控制台下特殊字符（如 ↻）会抛 UnicodeEncodeError，统一改为 UTF-8 + replace。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except (ValueError, OSError):
+            pass
+    if os.name == "nt" and getattr(sys.stdout, "isatty", lambda: False)():
+        try:
+            import ctypes
+
+            ctypes.windll.kernel32.SetConsoleOutputCP(65001)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+setup_console()
+
 ENV = dict(os.environ)
 ENV["PYTHONIOENCODING"] = "utf-8"
 ENV["PYTHONUTF8"] = "1"
