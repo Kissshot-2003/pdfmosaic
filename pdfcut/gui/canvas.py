@@ -119,7 +119,10 @@ class PageView(QGraphicsView):
             self._scene.addItem(rect)
             self._frag_items.append(rect)
 
-            label = self._scene.addSimpleText(str(index + 1))
+            label_text = str(index + 1)
+            if fragment.rotate % 360:
+                label_text += f" ↻{fragment.rotate % 360}°"
+            label = self._scene.addSimpleText(label_text)
             label.setFont(font)
             label.setBrush(text_brush)
             label.setPos(x0 + 2, y0 + 1)

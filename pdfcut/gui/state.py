@@ -1,24 +1,29 @@
-"""GUI 状态模型：源页引用、片段、撤销栈。
+"""GUI 状态模型：源页引用、片段、文档。
 
 这里只放"数据"，不碰 Qt 控件；导出所需的 FragmentSpec/Plan 由 :mod:`pdfcut.gui.export`
 从这些数据组装，保证 GUI 与 CLI 走同一条核心路径。
+
+V1.5 起用 ``doc_uid`` 标识文档（而不是列表下标），这样移除/恢复文档时片段引用
+不会失效；``doc_index`` 只在导出瞬间由列表顺序推导。
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Iterable
 
 from PySide6.QtCore import QObject, Signal
 
 from ..engine import SourceDoc
 
+VALID_ROTATIONS = (0, 90, 180, 270)
+
 
 @dataclass(frozen=True)
 class PageRef:
     """一个可用的源页（已归一化为 rotation=0 的显示页）。"""
 
-    doc_index: int          # 在 documents 列表中的下标 → FragmentSpec.doc_index
+    doc_uid: int            # 稳定文档标识（不是列表下标）
     page_index: int         # 源页号 0-based → FragmentSpec.page_index
     width: float            # 归一化显示宽（pt）
     height: float
@@ -31,10 +36,12 @@ class PageRef:
 
 @dataclass(frozen=True)
 class ClipFragment:
-    """一个框选片段：源页 + 归一化显示坐标下的裁剪矩形。"""
+    """一个框选片段：源页 + 裁剪矩形 + 旋转 + 可选目标格。"""
 
     page: PageRef
     clip: tuple[float, float, float, float]
+    rotate: int = 0
+    cell: tuple[int, int] | None = None
 
     @property
     def width(self) -> float:
@@ -47,13 +54,28 @@ class ClipFragment:
     def size_text(self) -> str:
         return f"{self.width:.0f}×{self.height:.0f} pt"
 
+    def describe(self) -> str:
+        """列表项第二行：尺寸 + 旋转 + 目标格。"""
+        parts = [self.size_text()]
+        if self.rotate % 360:
+            parts.append(f"↻{self.rotate % 360}°")
+        if self.cell is not None:
+            parts.append(f"格({self.cell[0]},{self.cell[1]})")
+        return " · ".join(parts)
+
+    def with_rotate(self, degrees: int) -> "ClipFragment":
+        return replace(self, rotate=degrees % 360)
+
+    def with_cell(self, cell: tuple[int, int] | None) -> "ClipFragment":
+        return replace(self, cell=cell)
+
 
 class DocumentItem:
     """一个已打开的源文档（复用 engine.SourceDoc 的归一化副本）。"""
 
-    def __init__(self, path: str, doc_index: int, source: SourceDoc) -> None:
+    def __init__(self, uid: int, path: str, source: SourceDoc) -> None:
+        self.uid = uid
         self.path = path
-        self.doc_index = doc_index
         self.source = source
         self.pages: list[PageRef] = []
         for pno, (w, h) in enumerate(source.display_sizes):
@@ -61,7 +83,7 @@ class DocumentItem:
             if work_pno >= 0:  # 尺寸异常/被跳过的页不进入界面
                 self.pages.append(
                     PageRef(
-                        doc_index=doc_index,
+                        doc_uid=uid,
                         page_index=pno,
                         width=w,
                         height=h,
@@ -75,22 +97,25 @@ class DocumentItem:
 
         return os.path.basename(self.path)
 
+    def page_by_index(self, page_index: int) -> PageRef | None:
+        for page in self.pages:
+            if page.page_index == page_index:
+                return page
+        return None
+
 
 class FragmentStore(QObject):
-    """片段列表 + 快照撤销栈。
+    """片段列表（不可变值对象）。
 
-    片段是不可变值对象，任何变更都替换整个列表，撤销时恢复上一份列表，
-    实现简单且不会出现"撤销后对象已失效"的问题。
+    撤销历史由 :class:`pdfcut.gui.mainwindow.MainWindow` 统一维护（文档与片段
+    需要在同一个快照里），这里只负责数据与变更信号。
     """
 
     changed = Signal()
 
-    MAX_UNDO = 100
-
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
         self._fragments: list[ClipFragment] = []
-        self._undo: list[list[ClipFragment]] = []
 
     # ------------------------------------------------------------------ 查询
 
@@ -101,22 +126,22 @@ class FragmentStore(QObject):
     def __len__(self) -> int:
         return len(self._fragments)
 
-    def can_undo(self) -> bool:
-        return bool(self._undo)
-
     def for_page(self, page: PageRef) -> list[tuple[int, ClipFragment]]:
         """返回当前页上的片段（全局序号, 片段），用于画布绘制。"""
         return [(i, f) for i, f in enumerate(self._fragments) if f.page == page]
 
-    # ------------------------------------------------------------------ 变更
+    def count_for_doc(self, doc_uid: int) -> int:
+        return sum(1 for f in self._fragments if f.page.doc_uid == doc_uid)
 
-    def _snapshot(self) -> None:
-        self._undo.append(list(self._fragments))
-        if len(self._undo) > self.MAX_UNDO:
-            self._undo.pop(0)
+    # ------------------------------------------------------------------ 变更
 
     def _commit(self) -> None:
         self.changed.emit()
+
+    def set_fragments(self, fragments: Iterable[ClipFragment]) -> None:
+        """整体替换（撤销/恢复工程用）。"""
+        self._fragments = list(fragments)
+        self._commit()
 
     def add(self, page: PageRef, clip: Iterable[float]) -> ClipFragment | None:
         """添加一个片段；矩形非法（过小/空）时返回 None。"""
@@ -130,7 +155,6 @@ class FragmentStore(QObject):
         if x1 - x0 < 1.0 or y1 - y0 < 1.0:
             return None
         fragment = ClipFragment(page=page, clip=(x0, y0, x1, y1))
-        self._snapshot()
         self._fragments.append(fragment)
         self._commit()
         return fragment
@@ -138,7 +162,6 @@ class FragmentStore(QObject):
     def remove(self, index: int) -> None:
         if not (0 <= index < len(self._fragments)):
             return
-        self._snapshot()
         del self._fragments[index]
         self._commit()
 
@@ -149,27 +172,31 @@ class FragmentStore(QObject):
             0 <= target < len(self._fragments)
         ):
             return index
-        self._snapshot()
         item = self._fragments.pop(index)
         self._fragments.insert(target, item)
         self._commit()
         return target
 
+    def rotate(self, index: int, degrees: int = 90) -> None:
+        if not (0 <= index < len(self._fragments)):
+            return
+        self._fragments[index] = self._fragments[index].with_rotate(
+            self._fragments[index].rotate + degrees
+        )
+        self._commit()
+
+    def set_cell(self, index: int, cell: tuple[int, int] | None) -> None:
+        if not (0 <= index < len(self._fragments)):
+            return
+        self._fragments[index] = self._fragments[index].with_cell(cell)
+        self._commit()
+
     def clear(self) -> None:
         if not self._fragments:
             return
-        self._snapshot()
         self._fragments.clear()
         self._commit()
-
-    def undo(self) -> bool:
-        if not self._undo:
-            return False
-        self._fragments = self._undo.pop()
-        self._commit()
-        return True
 
     def reset(self) -> None:
-        """清空片段与撤销栈（关闭全部文档时使用），不发 changed 信号。"""
+        """清空片段（关闭工作区时使用），不发 changed 信号。"""
         self._fragments.clear()
-        self._undo.clear()

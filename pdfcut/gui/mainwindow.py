@@ -1,4 +1,4 @@
-"""主窗口：文档/页面树、页面画布、片段列表、版式与导出。"""
+"""主窗口：文档/页面树、页面画布、片段列表、版式、工程与导出。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,9 @@ from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QAction, QIcon, QKeySequence, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
+    QCheckBox,
     QComboBox,
+    QDialog,
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
@@ -18,6 +20,7 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPushButton,
     QSpinBox,
@@ -30,13 +33,24 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..engine import PdfCutError, Reporter, close_sources, open_source
+from ..engine import (
+    PdfCutError,
+    Reporter,
+    SourceDoc,
+    close_sources,
+    open_source,
+)
 from ..geometry import Grid, ParameterError
 from .canvas import PageView
 from .export import build_grid, build_plan, export_pdf
+from .layout_preview import LayoutPreviewDialog
 from .preview import ExportPreviewDialog
+from .project import ProjectError, build_project, read_project, write_project
 from .state import ClipFragment, DocumentItem, FragmentStore, PageRef
 from .thumbs import fragment_pixmap, page_pixmap
+
+APP_VERSION = "1.5.0"
+WINDOW_TITLE = "pdfcut V1.5"
 
 HINT_TEXT = "打开 PDF（Ctrl+O 或拖入窗口）后，在页面上拖动框选片段"
 
@@ -71,35 +85,45 @@ QPushButton#export {
 QPushButton#export:disabled { background: #c7d2fe; }
 QLabel#cellInfo { color: #4b5563; }
 QLabel#warn { color: #b91c1c; }
+QLabel#conflict { color: #b45309; }
 """
 
 
 class MainWindow(QMainWindow):
-    """V1 GUI：固定网格 + 框选多区域。"""
+    """V1.5 GUI：固定网格 + 框选 + 工程文件 + 旋转/目标格 + 拼版预览。"""
 
     PAGE_DPI = 150       # 画布显示用的页面位图分辨率（仅显示，导出为矢量）
     THUMB_WIDTH = 96     # 左侧页缩略图宽度（px）
     FRAG_THUMB = 72      # 右侧片段缩略图宽度（px）
+    MAX_UNDO = 100
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
+
         self.documents: list[DocumentItem] = []
         self.store = FragmentStore(self)
         self.current_page: PageRef | None = None
         self.dirty = False
+        self.project_path: str | None = None
+
+        self._next_uid = 1
+        self._owned_sources: list[SourceDoc] = []   # 打开过的文档（关闭工作区时统一释放）
+        self._history: list[tuple[tuple[DocumentItem, ...], tuple[ClipFragment, ...]]] = []
+        self._suppress_dirty = False
+
         self._layout_grid: Grid | None = None
         self._page_thumb_cache: dict[tuple[int, int], QPixmap] = {}
         self._frag_thumb_cache: dict[tuple, QPixmap] = {}
 
-        self.setWindowTitle("pdfcut V1")
-        self.resize(1440, 900)
+        self.setWindowTitle(WINDOW_TITLE)
+        self.resize(1460, 920)
         self.setAcceptDrops(True)
         self.setStyleSheet(STYLE)
 
         self._build_actions()
         self._build_ui()
         self._connect()
-        self._on_layout_changed()          # 初始化版式信息
+        self._on_layout_changed()
         self._update_actions()
         self._update_title()
         self._update_status()
@@ -110,18 +134,41 @@ class MainWindow(QMainWindow):
     def _build_actions(self) -> None:
         self.act_open = QAction("打开 PDF…", self)
         self.act_open.setShortcut(QKeySequence.StandardKey.Open)
+
+        self.act_open_project = QAction("打开工程…", self)
+        self.act_open_project.setShortcut(QKeySequence("Ctrl+Shift+O"))
+        self.act_save_project = QAction("保存工程", self)
+        self.act_save_project.setShortcut(QKeySequence.StandardKey.Save)
+        self.act_save_project_as = QAction("工程另存为…", self)
+        self.act_save_project_as.setShortcut(QKeySequence("Ctrl+Shift+S"))
+
         self.act_export = QAction("导出 PDF…", self)
         self.act_export.setShortcut(QKeySequence("Ctrl+E"))
+        self.act_preview = QAction("预览拼版…", self)
+        self.act_preview.setShortcut(QKeySequence("Ctrl+P"))
+
         self.act_undo = QAction("撤销", self)
         self.act_undo.setShortcut(QKeySequence.StandardKey.Undo)
+        self.act_rotate = QAction("旋转片段 90°", self)
+        self.act_rotate.setShortcut(QKeySequence("R"))
+        self.act_delete_fragment = QAction("删除选中片段", self)
+        self.act_delete_fragment.setShortcut(QKeySequence("Delete"))
+
         self.act_close_all = QAction("关闭全部文档", self)
         self.act_quit = QAction("退出", self)
         self.act_quit.setShortcut(QKeySequence.StandardKey.Quit)
         self.act_about = QAction("关于 pdfcut", self)
 
         menubar = self.menuBar()
+
         file_menu = menubar.addMenu("文件")
         file_menu.addAction(self.act_open)
+        file_menu.addAction(self.act_open_project)
+        file_menu.addSeparator()
+        file_menu.addAction(self.act_save_project)
+        file_menu.addAction(self.act_save_project_as)
+        file_menu.addSeparator()
+        file_menu.addAction(self.act_preview)
         file_menu.addAction(self.act_export)
         file_menu.addSeparator()
         file_menu.addAction(self.act_close_all)
@@ -130,6 +177,9 @@ class MainWindow(QMainWindow):
 
         edit_menu = menubar.addMenu("编辑")
         edit_menu.addAction(self.act_undo)
+        edit_menu.addSeparator()
+        edit_menu.addAction(self.act_rotate)
+        edit_menu.addAction(self.act_delete_fragment)
 
         help_menu = menubar.addMenu("帮助")
         help_menu.addAction(self.act_about)
@@ -138,6 +188,10 @@ class MainWindow(QMainWindow):
         toolbar.setMovable(False)
         toolbar.setIconSize(QSize(16, 16))
         toolbar.addAction(self.act_open)
+        toolbar.addAction(self.act_open_project)
+        toolbar.addAction(self.act_save_project)
+        toolbar.addSeparator()
+        toolbar.addAction(self.act_preview)
         toolbar.addAction(self.act_export)
         toolbar.addSeparator()
         toolbar.addAction(self.act_undo)
@@ -156,6 +210,7 @@ class MainWindow(QMainWindow):
         self.tree.setIconSize(QSize(self.THUMB_WIDTH, self.THUMB_WIDTH))
         self.tree.setAnimated(True)
         self.tree.setMinimumWidth(280)
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         left_layout.addWidget(doc_label)
         left_layout.addWidget(self.tree, 1)
 
@@ -186,8 +241,8 @@ class MainWindow(QMainWindow):
 
         # ---- 右：片段 + 版式 + 导出
         right = QWidget()
-        right.setMinimumWidth(330)
-        right.setMaximumWidth(430)
+        right.setMinimumWidth(340)
+        right.setMaximumWidth(450)
         right_layout = QVBoxLayout(right)
         right_layout.setContentsMargins(8, 8, 8, 8)
         right_layout.setSpacing(8)
@@ -199,6 +254,7 @@ class MainWindow(QMainWindow):
         self.frag_list.setIconSize(QSize(self.FRAG_THUMB, self.FRAG_THUMB))
         self.frag_list.setWordWrap(True)
         self.frag_list.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.frag_list.setContextMenuPolicy(Qt.CustomContextMenu)
         frag_layout.addWidget(self.frag_list, 1)
 
         btn_row = QHBoxLayout()
@@ -210,6 +266,29 @@ class MainWindow(QMainWindow):
             btn.setFixedHeight(26)
             btn_row.addWidget(btn)
         frag_layout.addLayout(btn_row)
+
+        prop_row = QHBoxLayout()
+        self.btn_rotate = QPushButton("旋转 90°")
+        self.btn_rotate.setToolTip("顺时针旋转选中片段（快捷键 R）")
+        self.btn_rotate.setFixedHeight(26)
+        self.chk_auto = QCheckBox("自动填格")
+        self.chk_auto.setToolTip("取消勾选后可手动指定目标行/列")
+        self.cell_row = QSpinBox()
+        self.cell_row.setRange(0, 9)
+        self.cell_row.setPrefix("行 ")
+        self.cell_col = QSpinBox()
+        self.cell_col.setRange(0, 9)
+        self.cell_col.setPrefix("列 ")
+        for widget in (self.cell_row, self.cell_col):
+            widget.setFixedWidth(66)
+            widget.setFixedHeight(26)
+        prop_row.addWidget(self.btn_rotate)
+        prop_row.addWidget(self.chk_auto)
+        prop_row.addWidget(self.cell_row)
+        prop_row.addWidget(self.cell_col)
+        prop_row.addStretch(1)
+        frag_layout.addLayout(prop_row)
+
         right_layout.addWidget(frag_group, 1)
 
         layout_group = QGroupBox("版式")
@@ -262,7 +341,17 @@ class MainWindow(QMainWindow):
         self.warn_label.setWordWrap(True)
         self.warn_label.setVisible(False)
         form.addRow(self.warn_label)
+
+        self.conflict_label = QLabel("")
+        self.conflict_label.setObjectName("conflict")
+        self.conflict_label.setWordWrap(True)
+        self.conflict_label.setVisible(False)
+        form.addRow(self.conflict_label)
         right_layout.addWidget(layout_group)
+
+        self.btn_preview = QPushButton("预览拼版")
+        self.btn_preview.setMinimumHeight(34)
+        right_layout.addWidget(self.btn_preview)
 
         self.btn_export = QPushButton("导出 PDF")
         self.btn_export.setObjectName("export")
@@ -273,20 +362,27 @@ class MainWindow(QMainWindow):
         splitter.addWidget(left)
         splitter.addWidget(center)
         splitter.addWidget(right)
-        splitter.setSizes([320, 760, 350])
+        splitter.setSizes([320, 760, 360])
         splitter.setStretchFactor(1, 1)
         splitter.setChildrenCollapsible(False)
         self.setCentralWidget(splitter)
 
-        self.status_hint = QLabel("拖动框选 · Ctrl+滚轮缩放 · Ctrl+Z 撤销")
+        self.status_hint = QLabel("拖动框选 · R 旋转 · Ctrl+滚轮缩放 · Ctrl+Z 撤销")
         self.status_hint.setStyleSheet("color:#6b7280;")
         self.statusBar().addPermanentWidget(self.status_hint)
         self.statusBar().showMessage("就绪")
 
     def _connect(self) -> None:
         self.act_open.triggered.connect(self.open_files_dialog)
+        self.act_open_project.triggered.connect(self.open_project_dialog)
+        self.act_save_project.triggered.connect(self.save_project_dialog)
+        self.act_save_project_as.triggered.connect(lambda: self.save_project_dialog(force_new=True))
         self.act_export.triggered.connect(self.export_dialog)
+        self.act_preview.triggered.connect(self.preview_layout)
         self.act_undo.triggered.connect(self.undo)
+        self.act_rotate.triggered.connect(self.rotate_selected)
+        self.act_delete_fragment.triggered.connect(self._remove_fragment)
+
         self.act_close_all.triggered.connect(self.close_all)
         self.act_quit.triggered.connect(self.close)
         self.act_about.triggered.connect(self._about)
@@ -294,12 +390,18 @@ class MainWindow(QMainWindow):
         self.store.changed.connect(self._on_store_changed)
         self.canvas.selectionMade.connect(self._on_selection)
         self.tree.itemClicked.connect(self._on_tree_clicked)
+        self.tree.customContextMenuRequested.connect(self._tree_menu)
 
-        self.frag_list.itemSelectionChanged.connect(self._update_actions)
+        self.frag_list.itemSelectionChanged.connect(self._on_fragment_selected)
+        self.frag_list.customContextMenuRequested.connect(self._frag_menu)
         self.btn_up.clicked.connect(lambda: self._move_fragment(-1))
         self.btn_down.clicked.connect(lambda: self._move_fragment(1))
         self.btn_remove.clicked.connect(self._remove_fragment)
         self.btn_clear.clicked.connect(self._clear_fragments)
+        self.btn_rotate.clicked.connect(self.rotate_selected)
+        self.chk_auto.toggled.connect(self._on_auto_cell_toggled)
+        self.cell_row.valueChanged.connect(self._on_cell_spin_changed)
+        self.cell_col.valueChanged.connect(self._on_cell_spin_changed)
 
         self.btn_fit.clicked.connect(self.canvas.fit_page)
         self.btn_actual.clicked.connect(self.canvas.reset_zoom)
@@ -318,9 +420,10 @@ class MainWindow(QMainWindow):
             else:
                 widget.valueChanged.connect(self._on_layout_changed)
 
+        self.btn_preview.clicked.connect(self.preview_layout)
         self.btn_export.clicked.connect(self.export_dialog)
 
-    # ------------------------------------------------------------------ 打开
+    # ------------------------------------------------------------------ 打开 PDF
 
     def open_files_dialog(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(
@@ -334,9 +437,7 @@ class MainWindow(QMainWindow):
         added: list[DocumentItem] = []
         errors: list[str] = []
         warnings: list[str] = []
-        existing = {
-            os.path.normcase(os.path.abspath(d.path)) for d in self.documents
-        }
+        existing = {os.path.normcase(os.path.abspath(d.path)) for d in self.documents}
 
         for raw in paths:
             path = os.path.abspath(raw)
@@ -354,8 +455,10 @@ class MainWindow(QMainWindow):
                 errors.append(str(exc))
                 continue
 
-            doc = DocumentItem(path, len(self.documents), source)
+            doc = DocumentItem(self._next_uid, path, source)
+            self._next_uid += 1
             self.documents.append(doc)
+            self._owned_sources.append(source)
             existing.add(key)
             added.append(doc)
             warnings.extend(reporter.warnings)
@@ -363,6 +466,8 @@ class MainWindow(QMainWindow):
 
         if added and self.current_page is None and added[0].pages:
             self.select_page(added[0].pages[0])
+        elif added:
+            self._update_layout_info()
 
         if errors:
             QMessageBox.warning(self, "部分文件未打开", "\n".join(errors))
@@ -380,25 +485,33 @@ class MainWindow(QMainWindow):
         root = QTreeWidgetItem([f"{doc.name}（{len(doc.pages)} 页）"])
         root.setToolTip(0, doc.path)
         root.setFlags(root.flags() & ~Qt.ItemIsSelectable)
+        root.setData(0, Qt.UserRole + 1, doc.uid)
         self.tree.addTopLevelItem(root)
         for page in doc.pages:
-            child = QTreeWidgetItem(
-                [f"{page.label} · {page.width:.0f}×{page.height:.0f}"]
-            )
+            child = QTreeWidgetItem([f"{page.label} · {page.width:.0f}×{page.height:.0f}"])
             child.setToolTip(
                 0,
-                f"{page.label}　{page.width:.2f}×{page.height:.2f} pt\n"
-                f"源文件：{doc.path}",
+                f"{page.label}　{page.width:.2f}×{page.height:.2f} pt\n源文件：{doc.path}",
             )
             child.setData(0, Qt.UserRole, page)
+            child.setData(0, Qt.UserRole + 1, doc.uid)
             icon = self._page_thumb(doc, page)
             if icon is not None:
                 child.setIcon(0, QIcon(icon))
             root.addChild(child)
         root.setExpanded(True)
 
+    def _rebuild_tree(self) -> None:
+        self.tree.blockSignals(True)
+        self.tree.clear()
+        for doc in self.documents:
+            self._add_tree_item(doc)
+        self.tree.blockSignals(False)
+        if self.current_page is not None:
+            self._sync_tree_selection(self.current_page)
+
     def _page_thumb(self, doc: DocumentItem, page: PageRef) -> QPixmap | None:
-        key = (doc.doc_index, page.page_index)
+        key = (doc.uid, page.page_index)
         cached = self._page_thumb_cache.get(key)
         if cached is not None:
             return cached
@@ -417,14 +530,17 @@ class MainWindow(QMainWindow):
 
     def _fragment_thumb(self, fragment: ClipFragment) -> QPixmap:
         key = (
-            fragment.page.doc_index,
+            fragment.page.doc_uid,
             fragment.page.page_index,
             tuple(round(v, 2) for v in fragment.clip),
+            fragment.rotate % 360,
         )
         cached = self._frag_thumb_cache.get(key)
         if cached is not None:
             return cached
-        doc = self.documents[fragment.page.doc_index]
+        doc = self._doc_by_uid(fragment.page.doc_uid)
+        if doc is None:
+            return QPixmap()
         try:
             pix = fragment_pixmap(doc.source, fragment, width=self.FRAG_THUMB)
         except PdfCutError:
@@ -432,12 +548,18 @@ class MainWindow(QMainWindow):
         self._frag_thumb_cache[key] = pix
         return pix
 
-    # ------------------------------------------------------------------ 页面
+    # ------------------------------------------------------------------ 文档/页面
+
+    def _doc_by_uid(self, uid: int) -> DocumentItem | None:
+        for doc in self.documents:
+            if doc.uid == uid:
+                return doc
+        return None
 
     def select_page(self, page: PageRef) -> None:
-        if not (0 <= page.doc_index < len(self.documents)):
+        doc = self._doc_by_uid(page.doc_uid)
+        if doc is None:
             return
-        doc = self.documents[page.doc_index]
         try:
             pixmap = page_pixmap(doc.source, page, dpi=self.PAGE_DPI)
         except PdfCutError as exc:
@@ -466,16 +588,67 @@ class MainWindow(QMainWindow):
                 return
             it += 1
 
+    def _tree_menu(self, pos) -> None:
+        item = self.tree.itemAt(pos)
+        if item is None:
+            return
+        uid = item.data(0, Qt.UserRole + 1)
+        if uid is None:
+            return
+        doc = self._doc_by_uid(uid)
+        if doc is None:
+            return
+        menu = QMenu(self)
+        remove = menu.addAction(f"移除文档「{doc.name}」…")
+        remove.triggered.connect(lambda: self.remove_document(uid))
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def remove_document(self, doc_uid: int, confirm: bool = True) -> bool:
+        """移除一个源文档及其片段（可用 Ctrl+Z 恢复）。"""
+        doc = self._doc_by_uid(doc_uid)
+        if doc is None:
+            return False
+        count = self.store.count_for_doc(doc_uid)
+        if confirm:
+            ret = QMessageBox.question(
+                self,
+                "移除文档",
+                f"移除文档「{doc.name}」？\n"
+                f"它上面的 {count} 个片段会一起移除（可 Ctrl+Z 撤销）。",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if ret != QMessageBox.Yes:
+                return False
+
+        self._push_history()
+        self.documents = [d for d in self.documents if d.uid != doc_uid]
+        remaining = [f for f in self.store.fragments if f.page.doc_uid != doc_uid]
+        if self.current_page is not None and self.current_page.doc_uid == doc_uid:
+            self.current_page = None
+            self.canvas.show_hint(HINT_TEXT)
+            self.page_label.setText("未打开页面")
+        self._rebuild_tree()
+        self.store.set_fragments(remaining)   # 触发刷新与 dirty
+        if self.current_page is None and self.documents and self.documents[0].pages:
+            self.select_page(self.documents[0].pages[0])
+        self._update_actions()
+        self._update_title()
+        self._update_status()
+        return True
+
     # ------------------------------------------------------------------ 片段
 
     def _on_selection(self, rect) -> None:
         if self.current_page is None:
             return
+        self._push_history()
         fragment = self.store.add(
             self.current_page,
             (rect.left(), rect.top(), rect.right(), rect.bottom()),
         )
         if fragment is None:
+            self._history.pop()
             self.statusBar().showMessage("框选区域太小，已忽略", 3000)
             return
         self.statusBar().showMessage(
@@ -484,26 +657,33 @@ class MainWindow(QMainWindow):
         QTimer.singleShot(3200, self._update_status)
 
     def _on_store_changed(self) -> None:
-        self.dirty = True
+        if not self._suppress_dirty:
+            self.dirty = True
         self._refresh_fragment_list()
         if self.current_page is not None:
             self.canvas.set_fragments(self.store.for_page(self.current_page))
+        self._sync_fragment_controls()
         self._update_layout_info()
         self._update_actions()
         self._update_title()
         self._update_status()
+
+    def _on_fragment_selected(self) -> None:
+        self._sync_fragment_controls()
+        self._update_actions()
 
     def _refresh_fragment_list(self, select_index: int | None = None) -> None:
         row = self.frag_list.currentRow() if select_index is None else select_index
         self.frag_list.blockSignals(True)
         self.frag_list.clear()
         for index, fragment in enumerate(self.store.fragments):
-            doc = self.documents[fragment.page.doc_index]
+            doc = self._doc_by_uid(fragment.page.doc_uid)
+            name = doc.name if doc is not None else "（缺失文档）"
             item = QListWidgetItem(
                 QIcon(self._fragment_thumb(fragment)),
-                f"{index + 1}. {doc.name} · {fragment.page.label}\n{fragment.size_text()}",
+                f"{index + 1}. {name} · {fragment.page.label}\n{fragment.describe()}",
             )
-            item.setSizeHint(QSize(0, 86))
+            item.setSizeHint(QSize(0, 90))
             self.frag_list.addItem(item)
         self.frag_list.blockSignals(False)
         if 0 <= row < self.frag_list.count():
@@ -514,21 +694,62 @@ class MainWindow(QMainWindow):
     def _selected_row(self) -> int:
         return self.frag_list.currentRow()
 
+    def _selected_fragment(self) -> ClipFragment | None:
+        row = self._selected_row()
+        fragments = self.store.fragments
+        if 0 <= row < len(fragments):
+            return fragments[row]
+        return None
+
+    def _sync_fragment_controls(self) -> None:
+        fragment = self._selected_fragment()
+        has = fragment is not None
+        self.btn_rotate.setEnabled(has)
+        self.chk_auto.setEnabled(has)
+
+        self.chk_auto.blockSignals(True)
+        self.cell_row.blockSignals(True)
+        self.cell_col.blockSignals(True)
+        try:
+            auto = fragment is None or fragment.cell is None
+            self.chk_auto.setChecked(bool(auto))
+            grid = self._layout_grid
+            max_row = (grid.rows - 1) if grid is not None else 9
+            max_col = (grid.cols - 1) if grid is not None else 9
+            self.cell_row.setRange(0, max(0, max_row))
+            self.cell_col.setRange(0, max(0, max_col))
+            if fragment is not None and fragment.cell is not None:
+                self.cell_row.setValue(min(fragment.cell[0], max(0, max_row)))
+                self.cell_col.setValue(min(fragment.cell[1], max(0, max_col)))
+            self.cell_row.setEnabled(has and not auto)
+            self.cell_col.setEnabled(has and not auto)
+        finally:
+            self.chk_auto.blockSignals(False)
+            self.cell_row.blockSignals(False)
+            self.cell_col.blockSignals(False)
+
     def _move_fragment(self, delta: int) -> None:
         row = self._selected_row()
         if row < 0:
             return
+        target = row + delta
+        if not (0 <= target < len(self.store)):
+            return
+        self._push_history()
         new_row = self.store.move(row, delta)
         self._refresh_fragment_list(new_row)
         self._update_actions()
+        self._sync_fragment_controls()
 
     def _remove_fragment(self) -> None:
         row = self._selected_row()
         if row < 0:
             return
+        self._push_history()
         self.store.remove(row)
         self._refresh_fragment_list(min(row, max(len(self.store) - 1, 0)))
         self._update_actions()
+        self._sync_fragment_controls()
 
     def _clear_fragments(self) -> None:
         if not len(self.store):
@@ -541,18 +762,112 @@ class MainWindow(QMainWindow):
             QMessageBox.No,
         )
         if ret == QMessageBox.Yes:
+            self._push_history()
             self.store.clear()
 
-    def undo(self) -> None:
-        if self.store.undo():
-            self.statusBar().showMessage("已撤销上一步", 3000)
+    def rotate_selected(self) -> None:
+        row = self._selected_row()
+        if row < 0:
+            self.statusBar().showMessage("先选中一个片段再旋转", 3000)
+            return
+        self._push_history()
+        self.store.rotate(row, 90)
+        fragment = self._selected_fragment()
+        if fragment is not None:
+            self.statusBar().showMessage(
+                f"片段 {row + 1} 旋转为 {fragment.rotate}°", 3000
+            )
+
+    def _on_auto_cell_toggled(self, checked: bool) -> None:
+        fragment = self._selected_fragment()
+        if fragment is None:
+            return
+        if checked and fragment.cell is None:
+            return
+        if not checked and fragment.cell is not None:
+            return
+        self._push_history()
+        if checked:
+            self.store.set_cell(self._selected_row(), None)
         else:
+            self.store.set_cell(
+                self._selected_row(),
+                (self.cell_row.value(), self.cell_col.value()),
+            )
+
+    def _on_cell_spin_changed(self, _value: int) -> None:
+        if self.chk_auto.isChecked():
+            return
+        fragment = self._selected_fragment()
+        if fragment is None:
+            return
+        cell = (self.cell_row.value(), self.cell_col.value())
+        if fragment.cell == cell:
+            return
+        self._push_history()
+        self.store.set_cell(self._selected_row(), cell)
+
+    def _frag_menu(self, pos) -> None:
+        item = self.frag_list.itemAt(pos)
+        if item is None:
+            return
+        self.frag_list.setCurrentItem(item)
+        menu = QMenu(self)
+        rotate = menu.addAction("顺时针旋转 90°")
+        rotate.triggered.connect(self.rotate_selected)
+        auto = menu.addAction("改为自动填格")
+        auto.triggered.connect(lambda: self._on_auto_cell_toggled(True))
+        menu.addSeparator()
+        remove = menu.addAction("删除片段")
+        remove.triggered.connect(self._remove_fragment)
+        menu.exec(self.frag_list.viewport().mapToGlobal(pos))
+
+    # ------------------------------------------------------------------ 撤销
+
+    def _push_history(self) -> None:
+        self._history.append((tuple(self.documents), tuple(self.store.fragments)))
+        if len(self._history) > self.MAX_UNDO:
+            self._history.pop(0)
+
+    def can_undo(self) -> bool:
+        return bool(self._history)
+
+    def undo(self) -> None:
+        if not self._history:
             self.statusBar().showMessage("没有可撤销的操作", 3000)
+            return
+        docs, fragments = self._history.pop()
+        self.documents = list(docs)
+        self._suppress_dirty = True
+        try:
+            self.store.set_fragments(fragments)
+        finally:
+            self._suppress_dirty = False
+        self.dirty = True
+        self._rebuild_tree()
+        self._restore_current_page()
+        self._refresh_fragment_list(0 if self.store.fragments else -1)
+        self._update_actions()
+        self._update_title()
+        self._update_status()
+        self.statusBar().showMessage("已撤销上一步", 3000)
+
+    def _restore_current_page(self) -> None:
+        page = self.current_page
+        if page is not None and self._doc_by_uid(page.doc_uid) is not None:
+            self.select_page(page)
+            return
+        self.current_page = None
+        self.canvas.show_hint(HINT_TEXT)
+        self.page_label.setText("未打开页面")
+        if self.documents and self.documents[0].pages:
+            self.select_page(self.documents[0].pages[0])
 
     # ------------------------------------------------------------------ 版式
 
     def _on_layout_changed(self, *_args) -> None:
         self._layout_grid = self._current_grid()
+        self._sync_fragment_controls()
         self._update_layout_info()
         self._update_actions()
 
@@ -572,26 +887,272 @@ class MainWindow(QMainWindow):
         self.warn_label.setVisible(False)
         return grid
 
+    def apply_layout(self, paper: str, rows: int, cols: int, margin: float, gap: float) -> None:
+        """批量设置版式控件（加载工程时使用，避免中间状态反复校验）。"""
+        widgets = (
+            self.paper_combo,
+            self.rows_spin,
+            self.cols_spin,
+            self.margin_spin,
+            self.gap_spin,
+        )
+        for widget in widgets:
+            widget.blockSignals(True)
+        try:
+            index = self.paper_combo.findText(str(paper))
+            if index >= 0:
+                self.paper_combo.setCurrentIndex(index)
+            self.rows_spin.setValue(int(rows))
+            self.cols_spin.setValue(int(cols))
+            self.margin_spin.setValue(float(margin))
+            self.gap_spin.setValue(float(gap))
+        finally:
+            for widget in widgets:
+                widget.blockSignals(False)
+        self._on_layout_changed()
+
+    def _plan_and_conflicts(self):
+        """构建当前计划的 Plan 与目标格冲突列表（不修改状态）。"""
+        conflicts: list[str] = []
+        grid = self._layout_grid
+        plan = build_plan(
+            self.store.fragments,
+            self.documents,
+            grid,
+            on_conflict=lambda _index, message: conflicts.append(message),
+        )
+        return plan, conflicts
+
     def _update_layout_info(self) -> None:
         grid = self._layout_grid
         if grid is None:
             self.cell_label.setText("—")
             self.pages_label.setText("—")
+            self.conflict_label.setVisible(False)
             return
         self.cell_label.setText(f"{grid.cell_w:.1f} × {grid.cell_h:.1f} pt")
         if not self.store.fragments or not self.documents:
             self.pages_label.setText(f"0 页（每页 {grid.cells_per_page} 格）")
+            self.conflict_label.setVisible(False)
             return
         try:
-            plan = build_plan(self.store.fragments, self.documents, grid)
-            self.pages_label.setText(
-                f"{plan.page_count} 页（{plan.fragment_count} 片段 / 每页 "
-                f"{grid.cells_per_page} 格）"
-            )
+            plan, conflicts = self._plan_and_conflicts()
         except Exception as exc:  # noqa: BLE001 - 提示而非崩溃
             self.pages_label.setText(f"规划失败：{exc}")
+            self.conflict_label.setVisible(False)
+            return
+        self.pages_label.setText(
+            f"{plan.page_count} 页（{plan.fragment_count} 片段 / 每页 "
+            f"{grid.cells_per_page} 格）"
+        )
+        if conflicts:
+            self.conflict_label.setText("；".join(conflicts[:2]))
+            self.conflict_label.setVisible(True)
+        else:
+            self.conflict_label.setVisible(False)
 
-    # ------------------------------------------------------------------ 导出
+    # ------------------------------------------------------------------ 工程
+
+    def _default_project_path(self) -> str:
+        if self.project_path:
+            return self.project_path
+        return os.path.join(os.getcwd(), "未命名.pdfcut")
+
+    def save_project_dialog(self, force_new: bool = False) -> bool:
+        if not self.documents:
+            QMessageBox.information(self, "没有打开的文档", "请先打开 PDF")
+            return False
+        grid = self._current_grid()
+        if grid is None:
+            QMessageBox.warning(
+                self, "版式参数不合法", self.warn_label.text() or "请检查版式设置"
+            )
+            return False
+
+        path = None if force_new else self.project_path
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(
+                self,
+                "保存工程",
+                self._default_project_path(),
+                "pdfcut 工程 (*.pdfcut)",
+            )
+            if not path:
+                return False
+            if not path.lower().endswith(".pdfcut"):
+                path += ".pdfcut"
+        try:
+            self.save_project_to(path)
+        except (ProjectError, OSError) as exc:
+            QMessageBox.critical(self, "保存工程失败", str(exc))
+            return False
+        return True
+
+    def save_project_to(self, path: str) -> str:
+        """无对话框保存（测试/脚本用），返回绝对路径。"""
+        grid = self._current_grid()
+        if grid is None:
+            raise ProjectError(
+                "版式参数不合法：" + (self.warn_label.text() or "请检查版式设置")
+            )
+        data = build_project(path, self.documents, self.store.fragments, grid)
+        write_project(path, data)
+        self.project_path = os.path.abspath(path)
+        self.dirty = False
+        self._update_title()
+        self._update_status()
+        self.statusBar().showMessage(f"工程已保存：{self.project_path}", 5000)
+        return self.project_path
+
+    def open_project_dialog(self) -> None:
+        if not self._confirm_discard("打开工程"):
+            return
+        path, _ = QFileDialog.getOpenFileName(
+            self, "打开工程", os.getcwd(), "pdfcut 工程 (*.pdfcut)"
+        )
+        if path:
+            self.load_project(path)
+
+    def load_project(self, path: str) -> bool:
+        """读取工程并恢复文档/片段/版式；缺文件与失效片段会跳过并提示。"""
+        try:
+            project = read_project(path)
+        except ProjectError as exc:
+            QMessageBox.critical(self, "打开工程失败", str(exc))
+            return False
+        return self._apply_project(project)
+
+    def _apply_project(self, project) -> bool:
+        warnings = list(project.warnings)
+        missing: list[str] = []
+
+        self._reset_workspace()
+
+        # 1) 打开源文档（缺失/损坏的跳过，但保留下标占位）
+        matched: list[DocumentItem | None] = []
+        for index, entry in enumerate(project.sources):
+            path = entry.path
+            if not os.path.isfile(path):
+                missing.append(f"{path}（工程 sources[{index}]）")
+                matched.append(None)
+                continue
+            reporter = Reporter(quiet=True)
+            try:
+                source = open_source(os.path.abspath(path), "normalize", reporter)
+            except PdfCutError as exc:
+                missing.append(f"{path}：{exc}")
+                matched.append(None)
+                continue
+            doc = DocumentItem(self._next_uid, os.path.abspath(path), source)
+            self._next_uid += 1
+            self.documents.append(doc)
+            self._owned_sources.append(source)
+            matched.append(doc)
+            warnings.extend(reporter.warnings)
+
+        # 2) 版式
+        layout = project.layout if isinstance(project.layout, dict) else {}
+        try:
+            paper = str(layout.get("paper") or "A4")
+            rows = int(layout.get("rows") or 2)
+            cols = int(layout.get("cols") or 2)
+            margin = float(layout["margin"]) if layout.get("margin") is not None else 24.0
+            gap = float(layout["gap"]) if layout.get("gap") is not None else 8.0
+        except (TypeError, ValueError) as exc:
+            warnings.append(f"工程版式字段无效（{exc}），已使用默认 A4 2×2 / 24 / 8")
+            paper, rows, cols, margin, gap = "A4", 2, 2, 24.0, 8.0
+        self.apply_layout(paper, rows, cols, margin, gap)
+
+        # 3) 片段
+        fragments: list[ClipFragment] = []
+        dropped = 0
+        for index, entry in enumerate(project.fragments):
+            if not (0 <= entry.source < len(matched)):
+                warnings.append(f"fragments[{index}] 的 source 下标越界，已跳过")
+                dropped += 1
+                continue
+            doc = matched[entry.source]
+            if doc is None:
+                warnings.append(f"fragments[{index}] 引用的文档未加载，已跳过")
+                dropped += 1
+                continue
+            page = doc.page_by_index(entry.page - 1)
+            if page is None:
+                warnings.append(f"fragments[{index}] 的页码 {entry.page} 不存在，已跳过")
+                dropped += 1
+                continue
+
+            x0, y0, x1, y1 = entry.clip
+            x0, x1 = sorted((x0, x1))
+            y0, y1 = sorted((y0, y1))
+            x0 = max(0.0, min(x0, page.width))
+            x1 = max(0.0, min(x1, page.width))
+            y0 = max(0.0, min(y0, page.height))
+            y1 = max(0.0, min(y1, page.height))
+            if x1 - x0 < 1 or y1 - y0 < 1:
+                warnings.append(f"fragments[{index}] 的 clip 无有效区域，已跳过")
+                dropped += 1
+                continue
+
+            cell = entry.cell
+            if cell is not None and self._layout_grid is not None:
+                if not (
+                    0 <= cell[0] < self._layout_grid.rows
+                    and 0 <= cell[1] < self._layout_grid.cols
+                ):
+                    warnings.append(
+                        f"fragments[{index}] 的目标格 {cell} 超出网格，已改为自动填充"
+                    )
+                    cell = None
+
+            fragments.append(
+                ClipFragment(
+                    page=page,
+                    clip=(x0, y0, x1, y1),
+                    rotate=entry.rotate,
+                    cell=cell,
+                )
+            )
+        if dropped:
+            warnings.append(f"共 {dropped} 个片段因引用失效被清理")
+
+        self._suppress_dirty = True
+        try:
+            self.store.set_fragments(fragments)
+        finally:
+            self._suppress_dirty = False
+
+        self.project_path = project.path
+        self.dirty = False
+        self._history.clear()
+        self._rebuild_tree()
+        self._refresh_fragment_list(0 if fragments else -1)
+        self._update_layout_info()
+        self._update_actions()
+        self._update_title()
+        self._update_status()
+
+        if self.documents:
+            self.select_page(self.documents[0].pages[0])
+        else:
+            self.current_page = None
+            self.canvas.show_hint("工程中的源文件均不可用，请重新打开 PDF")
+            self.page_label.setText("未打开页面")
+
+        if missing or warnings:
+            message = []
+            if missing:
+                message.append("以下源文件缺失或无法打开，已跳过：\n" + "\n".join(missing))
+            if warnings:
+                message.append("其他提示：\n" + "\n".join(warnings[:10]))
+            QMessageBox.warning(self, "工程已打开（部分内容缺失）", "\n\n".join(message))
+        else:
+            self.statusBar().showMessage(
+                f"工程已打开：{project.path}（{len(fragments)} 个片段）", 6000
+            )
+        return True
+
+    # ------------------------------------------------------------------ 导出/预览
 
     def export_to(self, path: str) -> dict:
         """无对话框导出（供测试/脚本调用），返回 document_stats。"""
@@ -600,11 +1161,11 @@ class MainWindow(QMainWindow):
             raise ParameterError("版式参数不合法，请先修正右侧提示")
         if not self.store.fragments:
             raise PdfCutError("没有片段可导出")
-        plan = build_plan(self.store.fragments, self.documents, grid)
+        plan, conflicts = self._plan_and_conflicts()
         stats = export_pdf(plan, [d.source for d in self.documents], path)
-        self.dirty = False
         self._update_title()
-        self._update_status()
+        if conflicts:
+            self.statusBar().showMessage("导出完成（部分目标格冲突已按自动填充处理）", 6000)
         return stats
 
     def export_dialog(self) -> None:
@@ -618,7 +1179,7 @@ class MainWindow(QMainWindow):
             )
             return
 
-        suggested = os.path.join(os.getcwd(), "pdfcut-v1.pdf")
+        suggested = os.path.join(os.getcwd(), "pdfcut-v15.pdf")
         path, _ = QFileDialog.getSaveFileName(
             self, "导出 PDF", suggested, "PDF 文件 (*.pdf)"
         )
@@ -637,26 +1198,52 @@ class MainWindow(QMainWindow):
         dialog = ExportPreviewDialog(path, stats, grid, len(self.store), self)
         dialog.exec()
 
-    # ------------------------------------------------------------------ 其它
+    def preview_layout(self) -> None:
+        """拼版预览：生成临时 PDF 逐页查看，确认后再走导出对话框。"""
+        if not self.store.fragments:
+            QMessageBox.information(self, "没有片段", "请先在页面上拖动框选片段")
+            return
+        grid = self._current_grid()
+        if grid is None:
+            QMessageBox.warning(
+                self, "版式参数不合法", self.warn_label.text() or "请检查版式设置"
+            )
+            return
+        try:
+            plan, conflicts = self._plan_and_conflicts()
+        except Exception as exc:  # noqa: BLE001
+            QMessageBox.critical(self, "预览失败", str(exc))
+            return
+        if conflicts:
+            self.statusBar().showMessage("部分目标格冲突，预览已按自动填充处理", 5000)
+
+        dialog = LayoutPreviewDialog(plan, [d.source for d in self.documents], self)
+        result = dialog.exec()
+        if result == QDialog.Accepted and dialog.approved:
+            self.export_dialog()
+
+    # ------------------------------------------------------------------ 关闭/工作区
 
     def close_all(self) -> None:
-        if not self.documents:
+        if not self.documents and not self.store.fragments:
             return
-        ret = QMessageBox.question(
-            self,
-            "关闭全部文档",
-            "关闭全部文档并清空片段？（未导出的片段会丢失）",
-            QMessageBox.Yes | QMessageBox.No,
-            QMessageBox.No,
-        )
-        if ret != QMessageBox.Yes:
+        if not self._confirm_discard("关闭全部文档"):
             return
         self._reset_workspace()
+        self.project_path = None
+        self.dirty = False
+        self._update_layout_info()
+        self._update_actions()
+        self._update_title()
+        self._update_status()
 
     def _reset_workspace(self) -> None:
-        close_sources([d.source for d in self.documents])
-        self.documents.clear()
+        """关闭所有源文档并清空片段/历史（不询问）。"""
+        self._history.clear()
         self.store.reset()
+        close_sources(self._owned_sources)
+        self._owned_sources.clear()
+        self.documents.clear()
         self.current_page = None
         self.tree.clear()
         self.frag_list.clear()
@@ -665,32 +1252,57 @@ class MainWindow(QMainWindow):
         self.canvas.show_hint(HINT_TEXT)
         self.page_label.setText("未打开页面")
         self.dirty = False
-        self._update_layout_info()
-        self._update_actions()
-        self._update_title()
-        self._update_status()
+        self._sync_fragment_controls()
+
+    def _confirm_discard(self, action: str) -> bool:
+        """有未保存修改时询问；返回是否可以继续。"""
+        if not self.dirty:
+            return True
+        buttons = QMessageBox.Save | QMessageBox.Discard | QMessageBox.Cancel
+        ret = QMessageBox.warning(
+            self,
+            "未保存的工程修改",
+            f"当前工作区有未保存的修改。\n是否在{action}前保存工程？",
+            buttons,
+            QMessageBox.Save,
+        )
+        if ret == QMessageBox.Cancel:
+            return False
+        if ret == QMessageBox.Save:
+            return self.save_project_dialog()
+        return True
+
+    # ------------------------------------------------------------------ 状态
 
     def _update_actions(self) -> None:
         has_fragments = bool(self.store)
         can_export = has_fragments and self._layout_grid is not None
-        self.act_undo.setEnabled(self.store.can_undo())
+        self.act_undo.setEnabled(self.can_undo())
         self.act_export.setEnabled(can_export)
+        self.act_preview.setEnabled(can_export)
+        self.act_rotate.setEnabled(has_fragments)
         self.btn_export.setEnabled(can_export)
+        self.btn_preview.setEnabled(can_export)
         for btn in (self.btn_remove, self.btn_clear):
             btn.setEnabled(has_fragments)
         row = self._selected_row()
         self.btn_up.setEnabled(has_fragments and row > 0)
         self.btn_down.setEnabled(has_fragments and 0 <= row < len(self.store) - 1)
+        self.act_save_project.setEnabled(bool(self.documents))
 
     def _update_title(self) -> None:
-        if not self.documents:
-            self.setWindowTitle("pdfcut V1 — 未打开文件")
-            return
-        pages = sum(len(d.pages) for d in self.documents)
-        parts = [f"{len(self.documents)} 个文件 / {pages} 页", f"{len(self.store)} 个片段"]
-        if self.dirty and len(self.store):
-            parts.append("未导出 *")
-        self.setWindowTitle("pdfcut V1 — " + " · ".join(parts))
+        parts = [WINDOW_TITLE]
+        if self.project_path:
+            parts.append(f"工程 {os.path.basename(self.project_path)}")
+        if self.documents:
+            pages = sum(len(d.pages) for d in self.documents)
+            parts.append(f"{len(self.documents)} 个文件 / {pages} 页")
+            parts.append(f"{len(self.store)} 个片段")
+        else:
+            parts.append("未打开文件")
+        if self.dirty and (self.documents or len(self.store)):
+            parts.append("未保存 *")
+        self.setWindowTitle(" — ".join(parts))
 
     def _update_status(self) -> None:
         grid = self._layout_grid
@@ -700,21 +1312,24 @@ class MainWindow(QMainWindow):
             else "版式参数不合法"
         )
         pages = sum(len(d.pages) for d in self.documents)
+        project = self.project_path or "未保存工程"
         message = (
-            f"已打开 {len(self.documents)} 个文件 / {pages} 页；"
+            f"工程：{project}　|　已打开 {len(self.documents)} 个文件 / {pages} 页；"
             f"{len(self.store)} 个片段；版式 {layout}"
         )
-        if self.dirty and len(self.store) and self.documents:
-            message += " · 未导出"
+        if self.dirty and (self.documents or len(self.store)):
+            message += " · 未保存"
         self.statusBar().showMessage(message)
 
     def _about(self) -> None:
         QMessageBox.about(
             self,
             "关于 pdfcut",
-            "pdfcut V1（GUI MVP）\n\n"
+            "pdfcut V1.5（GUI）\n\n"
             "固定网格 + 框选多区域：把 PDF 页面切成矩形块，按网格重排到新纸张，"
             "全程矢量复制、不栅格化。\n\n"
+            "V1.5 新增：工程文件（.pdfcut）保存/打开、移除文档（可撤销）、"
+            "片段旋转、手动目标格、拼版预览。\n\n"
             "导出复用 V0 的 planning / engine 核心，与命令行结果一致。\n"
             "PySide6 / PyMuPDF",
         )
@@ -723,34 +1338,41 @@ class MainWindow(QMainWindow):
 
     def dragEnterEvent(self, event) -> None:
         urls = event.mimeData().urls()
-        if any(u.isLocalFile() and u.toLocalFile().lower().endswith(".pdf") for u in urls):
+        if any(
+            u.isLocalFile()
+            and (u.toLocalFile().lower().endswith(".pdf")
+                 or u.toLocalFile().lower().endswith(".pdfcut"))
+            for u in urls
+        ):
             event.acceptProposedAction()
 
     def dropEvent(self, event) -> None:
-        paths = [
-            u.toLocalFile()
-            for u in event.mimeData().urls()
-            if u.isLocalFile() and u.toLocalFile().lower().endswith(".pdf")
-        ]
-        if paths:
-            self.load_files(paths)
+        pdfs: list[str] = []
+        projects: list[str] = []
+        for url in event.mimeData().urls():
+            if not url.isLocalFile():
+                continue
+            path = url.toLocalFile()
+            if path.lower().endswith(".pdf"):
+                pdfs.append(path)
+            elif path.lower().endswith(".pdfcut"):
+                projects.append(path)
+        if projects:
+            if self._confirm_discard("打开工程"):
+                self.load_project(projects[0])
+            event.acceptProposedAction()
+        elif pdfs:
+            self.load_files(pdfs)
             event.acceptProposedAction()
 
     def closeEvent(self, event) -> None:
-        if self.store.fragments and self.dirty:
-            ret = QMessageBox.question(
-                self,
-                "退出确认",
-                "还有片段没有导出，确定退出吗？",
-                QMessageBox.Yes | QMessageBox.No,
-                QMessageBox.No,
-            )
-            if ret != QMessageBox.Yes:
-                event.ignore()
-                return
+        if not self._confirm_discard("退出"):
+            event.ignore()
+            return
         self._shutdown()
         event.accept()
 
     def _shutdown(self) -> None:
-        close_sources([d.source for d in self.documents])
+        close_sources(self._owned_sources)
+        self._owned_sources.clear()
         self.documents.clear()

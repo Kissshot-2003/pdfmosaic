@@ -132,7 +132,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     gui = sub.add_parser(
         "gui",
-        help="启动图形界面（V1：固定网格 + 框选多区域）",
+        help="启动图形界面（V1.5：框选 + 工程文件 + 旋转 + 拼版预览）",
         description="打开图形界面。可附带文件路径，启动后直接加载。",
     )
     gui.add_argument("inputs", nargs="*", help="可选：启动时打开的 PDF")

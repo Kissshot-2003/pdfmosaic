@@ -35,9 +35,10 @@ def page_pixmap(source: SourceDoc, page: PageRef, dpi: int = 150) -> QPixmap:
 def fragment_pixmap(
     source: SourceDoc, fragment: ClipFragment, width: int = 72
 ) -> QPixmap:
-    """渲染片段缩略图（与导出的 clip 语义一致）。
+    """渲染片段缩略图（与导出的 clip/rotate 语义一致）。
 
-    用一个临时单页文档承载 clip 内容，再按目标像素宽度缩放渲染。
+    用一个临时单页文档承载 clip 内容，按与导出相同的 keep_proportion + rotate
+    参数放置，再按目标像素宽度缩放渲染。
     """
     x0, y0, x1, y1 = fragment.clip
     clip = fitz.Rect(x0, y0, x1, y1)
@@ -49,7 +50,14 @@ def fragment_pixmap(
     tmp = fitz.open()
     try:
         page = tmp.new_page(width=clip.width, height=clip.height)
-        page.show_pdf_page(page.rect, source.work, work_pno, clip=clip)
+        page.show_pdf_page(
+            page.rect,
+            source.work,
+            work_pno,
+            clip=clip,
+            keep_proportion=True,
+            rotate=fragment.rotate % 360,
+        )
         pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale))
         return pixmap_from_fitz(pix)
     finally:
