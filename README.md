@@ -221,7 +221,9 @@ python -m pdfcut gui samples\sample.pdf samples\extra.pdf   # 直接加载
 - 吸附：页面四边、页面中心线、其它片段边/中心（屏幕 4px 换算）；
 - 顶部显示选中片段的 `rect / offset / scale`；翻页保留编辑；
 - 编辑进入统一撤销栈（`Ctrl+Z`）；`还原到打开预览时` 恢复打开时快照；
-- 编辑立即写回工程（`dirty=True`），关闭对话框不询问；导出仍走「导出 PDF…」按钮。
+- 编辑立即写回工程（`dirty=True`），关闭对话框不询问；导出仍走「导出 PDF…」按钮；
+- **内容实时跟随**：片段内容作为 `QGraphicsPixmapItem` 子项随选框等比缩放居中（拖动用 180px 缓存图，
+  松手换 380px 高清图），不会出现“框动内容不动”。
 
 ### 页内微调规则
 
@@ -495,7 +497,7 @@ pdf-cut-layout/
 │  ├─ make_sample.py         生成测试 PDF
 │  ├─ verify.py              输出自检（页数/尺寸/文字/边界/未栅格化）
 │  ├─ smoke.py               24 个端到端用例（成功 + 错误 + batch/模板）
-│  └─ gui_smoke.py           155 项 GUI offscreen 冒烟（编辑/吸附/页面/模板/批量/页内微调）
+│  └─ gui_smoke.py           159 项 GUI offscreen 冒烟（编辑/吸附/页面/模板/批量/页内微调）
 └─ out/                      运行产物（可随时删除）
 ```
 
@@ -503,7 +505,7 @@ pdf-cut-layout/
 
 ```powershell
 python tests\smoke.py       # V0 CLI + batch/模板：24/24
-python tests\gui_smoke.py   # V1.9 GUI（offscreen）：155/155，输出 out/gui-smoke*.pdf / *.pdfcut
+python tests\gui_smoke.py   # V1.9 GUI（offscreen）：159/159，输出 out/gui-smoke*.pdf / *.pdfcut
 python -m pdfcut cut samples\sample.pdf --cut 2x2 --layout 2x2 --paper A4 `
     -o out\sample-2x2-A4.pdf --dump-plan out\sample-2x2-A4.plan.json
 python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.plan.json
@@ -535,7 +537,7 @@ python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.p
 | 裁剪后仍等比 | 一边贴满，另一边仍留白（等比约束） | 可加「拉伸填满」 |
 | 吸附无参考线 | 只有吸附动作，没有临时对齐线 | V2.0 |
 | 越界裁剪是线性近似 | 按 visible 占 target 的比例裁剪源 clip，忽略等比居中留白偏差（通常 <1pt） | 可精确映射 |
-| 预览内容不随拖动重绘 | 预览用片段缩略图按目标矩形绘制，拖动只移动框 | 导出结果为准 |
+| 预览内容为缩略图 | 拖动用 180px 缓存图、松手换 380px，超大缩放时仍略糊 | 可提高到 600px 或按页重绘 |
 | 预览缩放以中心为基准 | 四角手柄等比缩放，不支持非等比拉伸 | 视需要扩展 |
 | 画布不显示偏移/缩放 | 主画布显示源页框选，偏移/缩放在预览与导出中体现 | 可加虚线预览 |
 | 批量同步执行 | 批量在 UI 线程内完成，文件多/大时窗口短暂无响应（进度条靠 processEvents 刷新） | 可改为后台线程 |

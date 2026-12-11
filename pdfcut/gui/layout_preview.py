@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QGraphicsItem,
+    QGraphicsPixmapItem,
     QGraphicsRectItem,
     QGraphicsScene,
     QGraphicsView,
@@ -37,28 +38,64 @@ _BASE = QColor("#c2410c")
 
 
 class PreviewItem(QGraphicsItem):
-    """预览中的片段：缩略图 + 边框 + 选中时 4 角手柄。"""
+    """预览中的片段：内容作为子项跟随选框移动/缩放，边框与手柄画在上层。"""
 
     def __init__(self, index: int, rect, pixmap: QPixmap, label: str) -> None:
         super().__init__()
         self.index = index
-        self._rect = QRectF(*rect)
-        self._pixmap = pixmap
+        self._rect = QRectF(
+            rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]
+        )
         self._label = label
         self._selected = False
         self.setAcceptedMouseButtons(Qt.NoButton)
         self.setZValue(10)
 
+        self._pixmap_item = QGraphicsPixmapItem(self)
+        self._pixmap_item.setPixmap(pixmap)
+        self._pixmap_item.setTransformationMode(Qt.SmoothTransformation)
+        self._pixmap_item.setAcceptedMouseButtons(Qt.NoButton)
+        # 内容画在父 item 的边框之下，避免拖动时边框被内容覆盖
+        self._pixmap_item.setFlag(QGraphicsItem.ItemStacksBehindParent, True)
+        self._sync_content()
+
+    def set_pixmap(self, pixmap: QPixmap) -> None:
+        self._pixmap_item.setPixmap(pixmap)
+        self._sync_content()
+
+    def _sync_content(self) -> None:
+        """内容等比缩放并居中到当前 rect（与导出的 keep_proportion 一致）。"""
+        pixmap = self._pixmap_item.pixmap()
+        if pixmap.isNull():
+            return
+        pw, ph = pixmap.width(), pixmap.height()
+        if pw <= 0 or ph <= 0:
+            return
+        rect = self._rect
+        scale = min(rect.width() / pw, rect.height() / ph)
+        width, height = pw * scale, ph * scale
+        self._pixmap_item.setScale(scale)
+        self._pixmap_item.setPos(
+            rect.center().x() - width / 2.0, rect.center().y() - height / 2.0
+        )
+
     def set_rect(self, rect) -> None:
         if rect == self._rect:
             return
         self.prepareGeometryChange()
-        self._rect = QRectF(*rect)
+        self._rect = QRectF(
+            rect[0], rect[1], rect[2] - rect[0], rect[3] - rect[1]
+        )
+        self._sync_content()
         self.update()
 
     @property
     def rect(self) -> QRectF:
         return QRectF(self._rect)
+
+    def content_scene_rect(self) -> QRectF:
+        """内容子项在场景中的包围盒（用于验证跟随）。"""
+        return self._pixmap_item.sceneBoundingRect()
 
     def set_selected(self, selected: bool) -> None:
         if selected == self._selected:
@@ -89,10 +126,6 @@ class PreviewItem(QGraphicsItem):
 
     def paint(self, painter: QPainter, option, widget=None) -> None:  # noqa: N802
         painter.setRenderHint(QPainter.Antialiasing, True)
-        if not self._pixmap.isNull():
-            painter.drawPixmap(
-                self._rect, self._pixmap, QRectF(self._pixmap.rect())
-            )
         pen = QPen(_ACCENT if self._selected else _BASE)
         pen.setWidthF(1.6 if self._selected else 1.0)
         pen.setCosmetic(True)
@@ -195,6 +228,16 @@ class PreviewView(QGraphicsView):
     def item_rect(self, index: int) -> QRectF:
         st = self._states.get(index)
         return QRectF(st["item"].rect) if st is not None else QRectF()
+
+    def content_rect(self, index: int) -> QRectF:
+        """内容子项在场景中的包围盒（用于测试“内容跟随选框”）。"""
+        st = self._states.get(index)
+        return st["item"].content_scene_rect() if st is not None else QRectF()
+
+    def set_item_pixmap(self, index: int, pixmap: QPixmap) -> None:
+        st = self._states.get(index)
+        if st is not None and not pixmap.isNull():
+            st["item"].set_pixmap(pixmap)
 
     def set_transform(self, index: int, dx: float, dy: float, scale: float) -> None:
         st = self._states.get(index)
@@ -381,7 +424,7 @@ class LayoutPreviewDialog(QDialog):
         self._documents = documents or []
         self._host = host
         self._page = 1
-        self._thumbs: dict[int, QPixmap] = {}
+        self._thumbs: dict[tuple, QPixmap] = {}
         self._snapshot = store.snapshot() if store is not None else None
 
         layout = QVBoxLayout(self)
@@ -486,16 +529,17 @@ class LayoutPreviewDialog(QDialog):
                 return index
         return None
 
-    def _thumb(self, fragment) -> QPixmap:
-        if fragment.uid in self._thumbs:
-            return self._thumbs[fragment.uid]
+    def _thumb(self, fragment, width: int = 180) -> QPixmap:
+        key = (fragment.uid, width)
+        if key in self._thumbs:
+            return self._thumbs[key]
         doc = next(
             (d for d in self._documents if d.uid == fragment.page.doc_uid), None
         )
         if doc is None:
             return QPixmap()
-        pix = fragment_pixmap(doc.source, fragment, width=180)
-        self._thumbs[fragment.uid] = pix
+        pix = fragment_pixmap(doc.source, fragment, width=width)
+        self._thumbs[key] = pix
         return pix
 
     # ------------------------------------------------------------------ 编辑
@@ -530,6 +574,10 @@ class LayoutPreviewDialog(QDialog):
         if self._store is not None:
             self._store.notify_changed()
         index = self.view.selected_index
+        if index is not None and self._store is not None:
+            # 松手后换成更高分辨率的内容图（拖动时用缓存图保证流畅）
+            fragment = self._store.fragments[index]
+            self.view.set_item_pixmap(index, self._thumb(fragment, width=380))
         self._on_selection(index if index is not None else -1)
 
     def _on_nudge(self, index: int, dx: float, dy: float) -> None:

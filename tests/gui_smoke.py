@@ -1031,6 +1031,36 @@ def main() -> int:
         f"{frag.offset_dx:.1f},{frag.offset_dy:.1f}",
     )
 
+    # 内容必须与选框一起移动（不是只动外框）
+    ir = editor.view.item_rect(0)
+    cr = editor.view.content_rect(0)
+    cell, dx, dy, scale = editor.view.state(0)
+    expected = target_rect(cell, dx, dy, scale)
+    check(
+        abs(ir.x() - expected[0]) < 0.5
+        and abs(ir.y() - expected[1]) < 0.5
+        and abs(ir.x() + ir.width() - expected[2]) < 0.5
+        and abs(ir.y() + ir.height() - expected[3]) < 0.5,
+        "预览选框与目标矩形一致",
+        f"{[round(v,1) for v in (ir.x(), ir.y(), ir.x()+ir.width(), ir.y()+ir.height())]}",
+    )
+    check(
+        abs(cr.center().x() - ir.center().x()) < 0.6
+        and abs(cr.center().y() - ir.center().y()) < 0.6,
+        "预览内容随选框移动（中心一致）",
+        f"item {ir.center()} content {cr.center()}",
+    )
+    check(
+        cr.width() <= ir.width() + 0.6
+        and cr.height() <= ir.height() + 0.6
+        and (
+            abs(cr.width() - ir.width()) < 0.6
+            or abs(cr.height() - ir.height()) < 0.6
+        ),
+        "预览内容等比填充选框（一边贴满）",
+        f"{cr.width():.1f}×{cr.height():.1f} in {ir.width():.1f}×{ir.height():.1f}",
+    )
+
     editor._on_edit_started()
     editor.view.drag_transform(0, "move", (20.0, 10.0))
     editor._on_edit_finished()
@@ -1056,6 +1086,16 @@ def main() -> int:
         abs(win.store.fragments[0].scale - before_scale) > 0.01,
         "预览角手柄缩放",
         f"{before_scale:.2f} → {win.store.fragments[0].scale:.2f}",
+    )
+    ir = editor.view.item_rect(0)
+    cr = editor.view.content_rect(0)
+    check(
+        abs(cr.center().x() - ir.center().x()) < 0.6
+        and abs(cr.center().y() - ir.center().y()) < 0.6
+        and cr.width() <= ir.width() + 0.6
+        and cr.height() <= ir.height() + 0.6,
+        "预览缩放时内容同步缩放并居中",
+        f"content {cr.width():.1f}×{cr.height():.1f} / item {ir.width():.1f}×{ir.height():.1f}",
     )
 
     editor._on_reset(0)
