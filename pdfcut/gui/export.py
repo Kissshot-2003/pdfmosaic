@@ -11,6 +11,7 @@ from ..engine import PdfCutError, compose, document_stats, save_document
 from ..geometry import Grid, resolve_paper
 from ..model import FragmentSpec, Plan
 from ..planning import paginate
+from .content import effective_clip
 
 ConflictHook = Callable[[int, str], None]
 
@@ -120,7 +121,7 @@ def build_plan(
                 source=documents[doc_index].path,
                 doc_index=doc_index,
                 page_index=fragment.page.page_index,
-                clip=fragment.clip,
+                clip=effective_clip(documents[doc_index].source, fragment),
                 cell=(row, col),
                 rotate=fragment.rotate % 360,
                 scale="fit",

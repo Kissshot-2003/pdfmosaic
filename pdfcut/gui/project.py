@@ -33,6 +33,7 @@ class FragmentEntry:
     clip: tuple[float, float, float, float]
     rotate: int = 0
     cell: tuple[int, int] | None = None
+    trim: bool = False
 
 
 @dataclass
@@ -42,6 +43,8 @@ class Project:
     sources: list[SourceEntry] = field(default_factory=list)
     fragments: list[FragmentEntry] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    snap: bool = True
+    view: dict | None = None
 
 
 def _relative_to_source(path: str, base_dir: str) -> str | None:
@@ -52,7 +55,14 @@ def _relative_to_source(path: str, base_dir: str) -> str | None:
     return rel.replace("\\", "/")
 
 
-def build_project(path: str, documents, fragments, grid) -> dict:
+def build_project(
+    path: str,
+    documents,
+    fragments,
+    grid,
+    snap: bool = True,
+    view: dict | None = None,
+) -> dict:
     """把当前工作区序列化成 JSON 结构（不落盘）。"""
     base_dir = os.path.dirname(os.path.abspath(path))
     index_by_uid = {doc.uid: i for i, doc in enumerate(documents)}
@@ -77,13 +87,14 @@ def build_project(path: str, documents, fragments, grid) -> dict:
                 "clip": [round(v, 4) for v in fragment.clip],
                 "rotate": fragment.rotate % 360,
                 "cell": list(fragment.cell) if fragment.cell is not None else None,
+                "trim": bool(fragment.trim),
             }
         )
 
     return {
         "schemaVersion": SCHEMA_VERSION,
         "app": "pdfcut",
-        "appVersion": "1.5.0",
+        "appVersion": "1.6.0",
         "savedAt": datetime.now().isoformat(timespec="seconds"),
         "layout": {
             "paper": grid.paper_name,
@@ -92,6 +103,8 @@ def build_project(path: str, documents, fragments, grid) -> dict:
             "margin": round(grid.margin, 4),
             "gap": round(grid.gap, 4),
         },
+        "snap": bool(snap),
+        "view": view,
         "sources": sources,
         "fragments": frags,
     }
@@ -207,8 +220,21 @@ def read_project(path: str) -> Project:
                 cell = None
             else:
                 cell = (int(cell[0]), int(cell[1]))
+        trim = bool(item.get("trim", False))
         project.fragments.append(
-            FragmentEntry(source=source, page=page, clip=clip, rotate=rotate, cell=cell)
+            FragmentEntry(
+                source=source,
+                page=page,
+                clip=clip,
+                rotate=rotate,
+                cell=cell,
+                trim=trim,
+            )
         )
+
+    snap = data.get("snap", True)
+    project.snap = bool(snap) if isinstance(snap, bool) else True
+    view = data.get("view")
+    project.view = view if isinstance(view, dict) else None
 
     return project

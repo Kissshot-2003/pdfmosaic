@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
+    QGridLayout,
     QGroupBox,
     QHBoxLayout,
     QLabel,
@@ -46,11 +47,12 @@ from .export import build_grid, build_plan, export_pdf
 from .layout_preview import LayoutPreviewDialog
 from .preview import ExportPreviewDialog
 from .project import ProjectError, build_project, read_project, write_project
+from .relocate import MissingFilesDialog
 from .state import ClipFragment, DocumentItem, FragmentStore, PageRef
 from .thumbs import fragment_pixmap, page_pixmap
 
-APP_VERSION = "1.5.0"
-WINDOW_TITLE = "pdfcut V1.5"
+APP_VERSION = "1.6.0"
+WINDOW_TITLE = "pdfcut V1.6"
 
 HINT_TEXT = "打开 PDF（Ctrl+O 或拖入窗口）后，在页面上拖动框选片段"
 
@@ -152,7 +154,14 @@ class MainWindow(QMainWindow):
         self.act_rotate = QAction("旋转片段 90°", self)
         self.act_rotate.setShortcut(QKeySequence("R"))
         self.act_delete_fragment = QAction("删除选中片段", self)
-        self.act_delete_fragment.setShortcut(QKeySequence("Delete"))
+        self.act_delete_fragment.setShortcuts(
+            [QKeySequence("Delete"), QKeySequence("Backspace")]
+        )
+        self.act_snap = QAction("吸附", self)
+        self.act_snap.setCheckable(True)
+        self.act_snap.setChecked(True)
+        self.act_snap.setShortcut(QKeySequence("Ctrl+Shift+A"))
+        self.act_snap.setToolTip("拖动/缩放时吸附到页面边、中心线与其它片段（Ctrl+Shift+A）")
 
         self.act_close_all = QAction("关闭全部文档", self)
         self.act_quit = QAction("退出", self)
@@ -180,6 +189,8 @@ class MainWindow(QMainWindow):
         edit_menu.addSeparator()
         edit_menu.addAction(self.act_rotate)
         edit_menu.addAction(self.act_delete_fragment)
+        edit_menu.addSeparator()
+        edit_menu.addAction(self.act_snap)
 
         help_menu = menubar.addMenu("帮助")
         help_menu.addAction(self.act_about)
@@ -195,6 +206,7 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self.act_export)
         toolbar.addSeparator()
         toolbar.addAction(self.act_undo)
+        toolbar.addAction(self.act_snap)
         self.addToolBar(toolbar)
 
     def _build_ui(self) -> None:
@@ -289,6 +301,29 @@ class MainWindow(QMainWindow):
         prop_row.addStretch(1)
         frag_layout.addLayout(prop_row)
 
+        geom = QGridLayout()
+        geom.setHorizontalSpacing(6)
+        geom.setVerticalSpacing(4)
+        self.spin_x0 = self._make_geometry_spin("x0")
+        self.spin_x1 = self._make_geometry_spin("x1")
+        self.spin_y0 = self._make_geometry_spin("y0")
+        self.spin_y1 = self._make_geometry_spin("y1")
+        geom.addWidget(self.spin_x0, 0, 0)
+        geom.addWidget(self.spin_x1, 0, 1)
+        geom.addWidget(self.spin_y0, 1, 0)
+        geom.addWidget(self.spin_y1, 1, 1)
+        frag_layout.addLayout(geom)
+
+        trim_row = QHBoxLayout()
+        self.chk_trim = QCheckBox("旋转后裁剪留白")
+        self.chk_trim.setToolTip("按内容包围盒（留 2pt 余量）裁剪，再等比放入目标格")
+        self.btn_trim_all = QPushButton("应用到全部")
+        self.btn_trim_all.setFixedHeight(26)
+        trim_row.addWidget(self.chk_trim)
+        trim_row.addStretch(1)
+        trim_row.addWidget(self.btn_trim_all)
+        frag_layout.addLayout(trim_row)
+
         right_layout.addWidget(frag_group, 1)
 
         layout_group = QGroupBox("版式")
@@ -369,8 +404,21 @@ class MainWindow(QMainWindow):
 
         self.status_hint = QLabel("拖动框选 · R 旋转 · Ctrl+滚轮缩放 · Ctrl+Z 撤销")
         self.status_hint.setStyleSheet("color:#6b7280;")
+        self.selection_label = QLabel("未选中片段")
+        self.selection_label.setStyleSheet("color:#3b4452;")
+        self.statusBar().addPermanentWidget(self.selection_label, 1)
         self.statusBar().addPermanentWidget(self.status_hint)
         self.statusBar().showMessage("就绪")
+
+    def _make_geometry_spin(self, prefix: str) -> QDoubleSpinBox:
+        spin = QDoubleSpinBox()
+        spin.setPrefix(f"{prefix} ")
+        spin.setDecimals(1)
+        spin.setRange(0.0, 20000.0)
+        spin.setFixedHeight(26)
+        spin.setKeyboardTracking(False)
+        spin.editingFinished.connect(self._apply_geometry_from_spins)
+        return spin
 
     def _connect(self) -> None:
         self.act_open.triggered.connect(self.open_files_dialog)
@@ -389,6 +437,15 @@ class MainWindow(QMainWindow):
 
         self.store.changed.connect(self._on_store_changed)
         self.canvas.selectionMade.connect(self._on_selection)
+        self.canvas.fragmentClicked.connect(self._select_fragment)
+        self.canvas.emptyClicked.connect(self._on_empty_clicked)
+        self.canvas.geometryChanged.connect(self._on_geometry_preview)
+        self.canvas.geometryCommitted.connect(self._on_geometry_committed)
+        self.canvas.nudgeRequested.connect(self._on_nudge)
+        self.act_snap.toggled.connect(self.canvas.set_snap_enabled)
+        self.canvas.set_snap_enabled(self.act_snap.isChecked())
+        self.chk_trim.toggled.connect(self._on_trim_toggled)
+        self.btn_trim_all.clicked.connect(self._apply_trim_all)
         self.tree.itemClicked.connect(self._on_tree_clicked)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
 
@@ -534,6 +591,7 @@ class MainWindow(QMainWindow):
             fragment.page.page_index,
             tuple(round(v, 2) for v in fragment.clip),
             fragment.rotate % 360,
+            bool(fragment.trim),
         )
         cached = self._frag_thumb_cache.get(key)
         if cached is not None:
@@ -654,6 +712,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"已添加片段 {len(self.store)}：{fragment.size_text()}", 3000
         )
+        self._select_fragment(len(self.store) - 1)
         QTimer.singleShot(3200, self._update_status)
 
     def _on_store_changed(self) -> None:
@@ -669,8 +728,148 @@ class MainWindow(QMainWindow):
         self._update_status()
 
     def _on_fragment_selected(self) -> None:
+        self.canvas.set_selected(self._selected_row() if self._selected_row() >= 0 else None)
         self._sync_fragment_controls()
         self._update_actions()
+
+    # ---- 画布交互 -----------------------------------------------------------
+
+    def _select_fragment(self, index: int) -> None:
+        if not (0 <= index < len(self.store)):
+            return
+        self.frag_list.blockSignals(True)
+        self.frag_list.setCurrentRow(index)
+        self.frag_list.blockSignals(False)
+        self.canvas.set_selected(index)
+        self._sync_fragment_controls()
+        self._update_actions()
+
+    def _on_empty_clicked(self) -> None:
+        self.frag_list.blockSignals(True)
+        self.frag_list.setCurrentRow(-1)
+        self.frag_list.blockSignals(False)
+        self.canvas.set_selected(None)
+        self._sync_fragment_controls()
+        self._update_actions()
+
+    def _on_geometry_preview(self, index: int, rect) -> None:
+        # 拖动过程中只更新数值与显示，不写 store（避免重建 item）
+        self._sync_geometry_spins(rect=rect)
+        self._update_selection_status(rect=rect)
+
+    def _on_geometry_committed(self, index: int, rect) -> None:
+        self._push_history()
+        if not self.store.set_clip(index, rect):
+            self._history.pop()
+            if self.current_page is not None:
+                self.canvas.set_fragments(self.store.for_page(self.current_page))
+                self.canvas.set_selected(index)
+            self.statusBar().showMessage("矩形太小或越界，已恢复原值", 4000)
+            self._sync_geometry_spins()
+            return
+        self.canvas.set_selected(index)
+        self._sync_fragment_controls()
+
+    def _on_nudge(self, index: int, dx: float, dy: float) -> None:
+        self._push_history()
+        if not self.store.translate(index, dx, dy):
+            self._history.pop()
+            self.statusBar().showMessage("已到页面边界", 2000)
+
+    # ---- 几何数值 -----------------------------------------------------------
+
+    def _sync_geometry_spins(self, rect=None) -> None:
+        fragment = self._selected_fragment()
+        spins = (self.spin_x0, self.spin_x1, self.spin_y0, self.spin_y1)
+        for spin in spins:
+            spin.blockSignals(True)
+        try:
+            enabled = fragment is not None
+            for spin in spins:
+                spin.setEnabled(enabled)
+                spin.setRange(0.0, 20000.0)
+            if fragment is not None:
+                page = fragment.page
+                self.spin_x0.setRange(0.0, page.width)
+                self.spin_x1.setRange(0.0, page.width)
+                self.spin_y0.setRange(0.0, page.height)
+                self.spin_y1.setRange(0.0, page.height)
+                values = rect if rect is not None else fragment.clip
+                self.spin_x0.setValue(values[0])
+                self.spin_y0.setValue(values[1])
+                self.spin_x1.setValue(values[2])
+                self.spin_y1.setValue(values[3])
+        finally:
+            for spin in spins:
+                spin.blockSignals(False)
+        self._update_selection_status(rect=rect)
+
+    def _apply_geometry_from_spins(self) -> None:
+        fragment = self._selected_fragment()
+        if fragment is None:
+            return
+        rect = (
+            self.spin_x0.value(),
+            self.spin_y0.value(),
+            self.spin_x1.value(),
+            self.spin_y1.value(),
+        )
+        if rect[2] - rect[0] < 1.0 or rect[3] - rect[1] < 1.0:
+            self.statusBar().showMessage(
+                "数值无效：x1 必须大于 x0，y1 必须大于 y0，已恢复", 4000
+            )
+            self._sync_geometry_spins()
+            return
+        if tuple(round(v, 1) for v in rect) == tuple(round(v, 1) for v in fragment.clip):
+            return
+        self._push_history()
+        if not self.store.set_clip(self._selected_row(), rect):
+            self._history.pop()
+            self._sync_geometry_spins()
+            self.statusBar().showMessage("矩形越界或过小，已恢复", 3000)
+
+    # ---- 裁剪留白 -----------------------------------------------------------
+
+    def _on_trim_toggled(self, checked: bool) -> None:
+        fragment = self._selected_fragment()
+        if fragment is None or fragment.trim == checked:
+            return
+        self._push_history()
+        self.store.set_trim(self._selected_row(), checked)
+        self.statusBar().showMessage(
+            "已启用裁剪留白" if checked else "已关闭裁剪留白", 2500
+        )
+
+    def _apply_trim_all(self) -> None:
+        if not len(self.store):
+            return
+        self._push_history()
+        self.store.set_trim_all(self.chk_trim.isChecked())
+        self.statusBar().showMessage(
+            f"已将裁剪留白（{self.chk_trim.isChecked() and '开' or '关'}）应用到全部片段",
+            3000,
+        )
+
+    def _update_selection_status(self, rect=None) -> None:
+        fragment = self._selected_fragment()
+        if fragment is None:
+            self.selection_label.setText("未选中片段")
+            return
+        doc = self._doc_by_uid(fragment.page.doc_uid)
+        name = doc.name if doc is not None else "?"
+        clip = rect if rect is not None else fragment.clip
+        text = (
+            f"选中：{name} 第{fragment.page.page_index + 1}页 · "
+            f"{clip[2] - clip[0]:.0f}×{clip[3] - clip[1]:.0f} pt · "
+            f"clip({clip[0]:.0f},{clip[1]:.0f})-({clip[2]:.0f},{clip[3]:.0f})"
+        )
+        if fragment.cell is not None:
+            text += f" → 格{fragment.cell}"
+        if fragment.rotate % 360:
+            text += f" ↻{fragment.rotate % 360}°"
+        if fragment.trim:
+            text += " ✂"
+        self.selection_label.setText(text)
 
     def _refresh_fragment_list(self, select_index: int | None = None) -> None:
         row = self.frag_list.currentRow() if select_index is None else select_index
@@ -727,6 +926,13 @@ class MainWindow(QMainWindow):
             self.chk_auto.blockSignals(False)
             self.cell_row.blockSignals(False)
             self.cell_col.blockSignals(False)
+
+        self.chk_trim.blockSignals(True)
+        self.chk_trim.setChecked(bool(fragment.trim) if fragment is not None else False)
+        self.chk_trim.blockSignals(False)
+        self.chk_trim.setEnabled(has)
+        self.btn_trim_all.setEnabled(bool(len(self.store)))
+        self._sync_geometry_spins()
 
     def _move_fragment(self, delta: int) -> None:
         row = self._selected_row()
@@ -995,7 +1201,23 @@ class MainWindow(QMainWindow):
             raise ProjectError(
                 "版式参数不合法：" + (self.warn_label.text() or "请检查版式设置")
             )
-        data = build_project(path, self.documents, self.store.fragments, grid)
+        view = None
+        if self.current_page is not None:
+            doc = self._doc_by_uid(self.current_page.doc_uid)
+            if doc is not None:
+                view = {
+                    "path": doc.path,
+                    "page": self.current_page.page_index + 1,
+                    "zoom": round(self.canvas.scale_factor(), 4),
+                }
+        data = build_project(
+            path,
+            self.documents,
+            self.store.fragments,
+            grid,
+            snap=self.act_snap.isChecked(),
+            view=view,
+        )
         write_project(path, data)
         self.project_path = os.path.abspath(path)
         self.dirty = False
@@ -1013,34 +1235,62 @@ class MainWindow(QMainWindow):
         if path:
             self.load_project(path)
 
-    def load_project(self, path: str) -> bool:
-        """读取工程并恢复文档/片段/版式；缺文件与失效片段会跳过并提示。"""
+    def load_project(self, path: str, relocator=None) -> bool:
+        """读取工程并恢复文档/片段/版式。
+
+        ``relocator`` 可选：``callable(missing: list[(index, path)]) -> dict[index, path]``，
+        用于测试注入"重新定位"结果；默认弹出 :class:`MissingFilesDialog`。
+        """
         try:
             project = read_project(path)
         except ProjectError as exc:
             QMessageBox.critical(self, "打开工程失败", str(exc))
             return False
-        return self._apply_project(project)
+        return self._apply_project(project, relocator=relocator)
 
-    def _apply_project(self, project) -> bool:
+    def _ask_relocate(self, missing: list[tuple[int, str]]) -> dict[int, str]:
+        dialog = MissingFilesDialog(missing, self)
+        if dialog.exec() == QDialog.Accepted:
+            return dialog.resolved
+        return {}
+
+    def _apply_project(self, project, relocator=None) -> bool:
         warnings = list(project.warnings)
-        missing: list[str] = []
+        skipped: list[str] = []
+        relocated_count = 0
 
         self._reset_workspace()
 
-        # 1) 打开源文档（缺失/损坏的跳过，但保留下标占位）
-        matched: list[DocumentItem | None] = []
+        # 1) 先确认路径：存在的直接用，缺失的收集后统一重新定位
+        paths: list[str | None] = []
+        missing_entries: list[tuple[int, str]] = []
         for index, entry in enumerate(project.sources):
-            path = entry.path
-            if not os.path.isfile(path):
-                missing.append(f"{path}（工程 sources[{index}]）")
+            if os.path.isfile(entry.path):
+                paths.append(entry.path)
+            else:
+                paths.append(None)
+                missing_entries.append((index, entry.path))
+
+        if missing_entries:
+            resolver = relocator if relocator is not None else self._ask_relocate
+            resolved = resolver(missing_entries) or {}
+            for index, new_path in resolved.items():
+                if 0 <= index < len(paths) and os.path.isfile(new_path):
+                    paths[index] = os.path.abspath(new_path)
+                    relocated_count += 1
+
+        # 2) 打开可用文档；缺失/损坏的保留 None 占位，片段稍后清理
+        matched: list[DocumentItem | None] = []
+        for index, path in enumerate(paths):
+            if path is None or not os.path.isfile(path):
+                skipped.append(project.sources[index].path)
                 matched.append(None)
                 continue
             reporter = Reporter(quiet=True)
             try:
                 source = open_source(os.path.abspath(path), "normalize", reporter)
             except PdfCutError as exc:
-                missing.append(f"{path}：{exc}")
+                skipped.append(f"{path}：{exc}")
                 matched.append(None)
                 continue
             doc = DocumentItem(self._next_uid, os.path.abspath(path), source)
@@ -1050,7 +1300,7 @@ class MainWindow(QMainWindow):
             matched.append(doc)
             warnings.extend(reporter.warnings)
 
-        # 2) 版式
+        # 3) 版式
         layout = project.layout if isinstance(project.layout, dict) else {}
         try:
             paper = str(layout.get("paper") or "A4")
@@ -1062,8 +1312,9 @@ class MainWindow(QMainWindow):
             warnings.append(f"工程版式字段无效（{exc}），已使用默认 A4 2×2 / 24 / 8")
             paper, rows, cols, margin, gap = "A4", 2, 2, 24.0, 8.0
         self.apply_layout(paper, rows, cols, margin, gap)
+        self.act_snap.setChecked(bool(project.snap))
 
-        # 3) 片段
+        # 4) 片段
         fragments: list[ClipFragment] = []
         dropped = 0
         for index, entry in enumerate(project.fragments):
@@ -1111,6 +1362,7 @@ class MainWindow(QMainWindow):
                     clip=(x0, y0, x1, y1),
                     rotate=entry.rotate,
                     cell=cell,
+                    trim=entry.trim,
                 )
             )
         if dropped:
@@ -1132,17 +1384,46 @@ class MainWindow(QMainWindow):
         self._update_title()
         self._update_status()
 
-        if self.documents:
-            self.select_page(self.documents[0].pages[0])
+        # 5) 视图状态（当前页 + 缩放）
+        target_page = self.documents[0].pages[0] if self.documents else None
+        zoom = None
+        view = project.view
+        if isinstance(view, dict) and self.documents:
+            vpath = view.get("path")
+            if isinstance(vpath, str):
+                for doc in self.documents:
+                    if os.path.normcase(os.path.abspath(doc.path)) == os.path.normcase(
+                        os.path.abspath(vpath)
+                    ):
+                        vpage = view.get("page")
+                        if isinstance(vpage, int):
+                            page = doc.page_by_index(vpage - 1)
+                            if page is not None:
+                                target_page = page
+                        break
+            if isinstance(view.get("zoom"), (int, float)) and view["zoom"] > 0:
+                zoom = float(view["zoom"])
+
+        if target_page is not None:
+            self.select_page(target_page)
+            if zoom is not None:
+                self.canvas.set_zoom_scale(zoom)
         else:
             self.current_page = None
             self.canvas.show_hint("工程中的源文件均不可用，请重新打开 PDF")
             self.page_label.setText("未打开页面")
 
-        if missing or warnings:
+        if skipped or warnings or relocated_count:
             message = []
-            if missing:
-                message.append("以下源文件缺失或无法打开，已跳过：\n" + "\n".join(missing))
+            if missing_entries and not relocated_count:
+                message.append(
+                    "以下源文件缺失，已跳过（可用「打开工程」后重新定位）：\n"
+                    + "\n".join(path for _, path in missing_entries)
+                )
+            elif relocated_count:
+                message.append(f"已重新定位 {relocated_count} 个源文件。")
+            if skipped and relocated_count:
+                message.append("仍无法打开：\n" + "\n".join(skipped))
             if warnings:
                 message.append("其他提示：\n" + "\n".join(warnings[:10]))
             QMessageBox.warning(self, "工程已打开（部分内容缺失）", "\n\n".join(message))
@@ -1251,6 +1532,8 @@ class MainWindow(QMainWindow):
         self._frag_thumb_cache.clear()
         self.canvas.show_hint(HINT_TEXT)
         self.page_label.setText("未打开页面")
+        self.selection_label.setText("未选中片段")
+        self.canvas.set_selected(None)
         self.dirty = False
         self._sync_fragment_controls()
 

@@ -36,12 +36,13 @@ class PageRef:
 
 @dataclass(frozen=True)
 class ClipFragment:
-    """一个框选片段：源页 + 裁剪矩形 + 旋转 + 可选目标格。"""
+    """一个框选片段：源页 + 裁剪矩形 + 旋转 + 可选目标格 + 裁剪留白选项。"""
 
     page: PageRef
     clip: tuple[float, float, float, float]
     rotate: int = 0
     cell: tuple[int, int] | None = None
+    trim: bool = False
 
     @property
     def width(self) -> float:
@@ -55,12 +56,14 @@ class ClipFragment:
         return f"{self.width:.0f}×{self.height:.0f} pt"
 
     def describe(self) -> str:
-        """列表项第二行：尺寸 + 旋转 + 目标格。"""
+        """列表项第二行：尺寸 + 旋转 + 目标格 + 裁剪。"""
         parts = [self.size_text()]
         if self.rotate % 360:
             parts.append(f"↻{self.rotate % 360}°")
         if self.cell is not None:
             parts.append(f"格({self.cell[0]},{self.cell[1]})")
+        if self.trim:
+            parts.append("裁剪留白")
         return " · ".join(parts)
 
     def with_rotate(self, degrees: int) -> "ClipFragment":
@@ -68,6 +71,12 @@ class ClipFragment:
 
     def with_cell(self, cell: tuple[int, int] | None) -> "ClipFragment":
         return replace(self, cell=cell)
+
+    def with_clip(self, clip: tuple[float, float, float, float]) -> "ClipFragment":
+        return replace(self, clip=tuple(float(v) for v in clip))
+
+    def with_trim(self, trim: bool) -> "ClipFragment":
+        return replace(self, trim=bool(trim))
 
 
 class DocumentItem:
@@ -176,6 +185,57 @@ class FragmentStore(QObject):
         self._fragments.insert(target, item)
         self._commit()
         return target
+
+    def set_clip(self, index: int, clip) -> bool:
+        """替换片段矩形（自动夹到页面内）；矩形过小则拒绝。"""
+        if not (0 <= index < len(self._fragments)):
+            return False
+        fragment = self._fragments[index]
+        x0, y0, x1, y1 = (float(v) for v in clip)
+        x0, x1 = sorted((x0, x1))
+        y0, y1 = sorted((y0, y1))
+        x0 = max(0.0, min(x0, fragment.page.width))
+        x1 = max(0.0, min(x1, fragment.page.width))
+        y0 = max(0.0, min(y0, fragment.page.height))
+        y1 = max(0.0, min(y1, fragment.page.height))
+        if x1 - x0 < 1.0 or y1 - y0 < 1.0:
+            return False
+        if (x0, y0, x1, y1) == fragment.clip:
+            return True
+        self._fragments[index] = fragment.with_clip((x0, y0, x1, y1))
+        self._commit()
+        return True
+
+    def translate(self, index: int, dx: float, dy: float) -> bool:
+        """平移片段（保持尺寸），夹在页面内。"""
+        if not (0 <= index < len(self._fragments)):
+            return False
+        fragment = self._fragments[index]
+        x0, y0, x1, y1 = fragment.clip
+        width, height = x1 - x0, y1 - y0
+        new_x0 = min(max(0.0, x0 + dx), max(0.0, fragment.page.width - width))
+        new_y0 = min(max(0.0, y0 + dy), max(0.0, fragment.page.height - height))
+        new_clip = (new_x0, new_y0, new_x0 + width, new_y0 + height)
+        if new_clip == fragment.clip:
+            return False
+        self._fragments[index] = fragment.with_clip(new_clip)
+        self._commit()
+        return True
+
+    def set_trim(self, index: int, trim: bool) -> None:
+        if not (0 <= index < len(self._fragments)):
+            return
+        fragment = self._fragments[index]
+        if fragment.trim == bool(trim):
+            return
+        self._fragments[index] = fragment.with_trim(trim)
+        self._commit()
+
+    def set_trim_all(self, trim: bool) -> None:
+        if not any(f.trim != bool(trim) for f in self._fragments):
+            return
+        self._fragments = [f.with_trim(trim) for f in self._fragments]
+        self._commit()
 
     def rotate(self, index: int, degrees: int = 90) -> None:
         if not (0 <= index < len(self._fragments)):

@@ -10,6 +10,7 @@ import fitz
 from PySide6.QtGui import QImage, QPixmap
 
 from ..engine import SourceDoc, PdfCutError
+from .content import effective_clip
 from .state import ClipFragment, PageRef
 
 
@@ -40,7 +41,7 @@ def fragment_pixmap(
     用一个临时单页文档承载 clip 内容，按与导出相同的 keep_proportion + rotate
     参数放置，再按目标像素宽度缩放渲染。
     """
-    x0, y0, x1, y1 = fragment.clip
+    x0, y0, x1, y1 = effective_clip(source, fragment)
     clip = fitz.Rect(x0, y0, x1, y1)
     if clip.is_empty:
         return QPixmap()
