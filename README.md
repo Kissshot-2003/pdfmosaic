@@ -1,0 +1,277 @@
+# pdfcut —— PDF 块级切割重组工具（V0）
+
+把 PDF 页面切成若干矩形块，再按网格重新排到新的纸张上，导出新的 PDF。
+**全程矢量复制，不栅格化**：文字仍可提取/搜索，线条仍是矢量路径，图片保持原始对象。
+
+```
+输入：A 页 + B 页           切割 2x2                按 2x2 网格重排到 A4
+┌─────────────┐          ┌─────┬─────┐            ┌─────┬─────┐
+│   a │   b   │          │ a11 │ a12 │            │ a11 │ a12 │
+│─────┼─────  │   ───►   │─────┼─────│    ───►    │─────┼─────│
+│   c │   d   │          │ a21 │ a22 │            │ a21 │ a22 │
+└─────────────┘          └─────┴─────┘            └─────┴─────┘
+                                                   b11  b12 ...（下一页）
+```
+
+---
+
+## 1. 解决什么问题
+
+| 场景 | 做法 |
+| --- | --- |
+| A3/超宽图纸只有 A4 打印机 | 把大页按 `2x2` 切开，排到多张 A4 上 |
+| 一份 PDF 每页内容太少，浪费纸 | `--layout 2x2` 把 4 页拼到 1 张纸上 |
+| 只要页面某一块区域做素材 | 用 JSON 指定任意 `clip` 矩形，重排成新文档 |
+| 批量拼版后还要能搜文字 | 输出保持矢量/字体嵌入，而不是截图 |
+
+V0 只做「几何块切割 + 网格重排」，不做内容理解、不做重排版。
+
+## 2. 环境与安装
+
+- Windows 10/11（代码不依赖 Windows，Linux/macOS 同样可用）
+- Python 3.10+（实测 3.14.8）
+- PyMuPDF ≥ 1.28（实测 1.28.0 / MuPDF 1.29）
+
+```powershell
+python -m pip install -r requirements.txt
+# 或
+python -m pip install "PyMuPDF>=1.28.0"
+```
+
+本项目不需要安装成包：在项目根目录直接 `python -m pdfcut ...` 或 `python pdfcut.py ...`。
+
+## 3. 快速开始
+
+```powershell
+# 0) 生成测试 PDF（中文文字 + 矩形/线条 + 图片，2 页；另有横向页和旋转页样例）
+python tests/make_sample.py
+
+# 1) 每页切成 2x2，再按 2x2 排到 A4（8 个片段 → 2 页）
+python -m pdfcut cut samples\sample.pdf --cut 2x2 --layout 2x2 --paper A4 `
+    --margin 24 --gap 8 -o out\sample-2x2-A4.pdf `
+    --dump-plan out\sample-2x2-A4.plan.json --preview out\preview-2x2-A4-p1.png
+
+# 2) 自检输出（页数/尺寸/文字保真/边界/未栅格化）
+python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.plan.json
+
+# 3) 把第 1 页渲染成 PNG 看效果
+python -m pdfcut preview out\sample-2x2-A4.pdf -o out\preview.png --dpi 110
+
+# 4) 查看 PDF 概况
+python -m pdfcut info out\sample-2x2-A4.pdf
+```
+
+实际输出（本机实测）：
+
+```
+输入：1 个文件，共 2 页
+布局：A4 595.28x841.89pt, margin 24pt, gap 8pt, grid 2x2, cell 269.64x392.94pt
+规划：切割 2x2，8 个片段 / 每页 4 格 → 2 页
+输出：D:\通用项目\pdf-cut-layout\out\sample-2x2-A4.pdf（11767 字节，2 页）
+  第1页 595.28x841.89pt 文字 167 字符 / 图片 1 / 矢量 36
+  第2页 595.28x841.89pt 文字 167 字符 / 图片 1 / 矢量 36
+合计：8 个片段 → 2 页（每页 4 格，期望 2 页）
+预览图：D:\通用项目\pdf-cut-layout\out\preview-2x2-A4-p1.png
+```
+
+完整验证数据见 [`docs/VERIFY.md`](docs/VERIFY.md)。
+
+## 4. 命令参考
+
+### 4.1 `cut`：切割并重排
+
+```
+python -m pdfcut cut [输入PDF ...] [选项] -o 输出.pdf
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `inputs...` | 输入 PDF，可多个，**按命令行顺序**处理 |
+| `-o, --output` | 输出 PDF（必填，已存在则覆盖） |
+| `--cut RxC` | 把每个源页均分成 R 行 × C 列，如 `2x2`、`1x3`（不写 `--json` 时必填） |
+| `--layout RxC` | 每张输出纸的网格，默认 `2x2` |
+| `--paper` | `A3/A4/A5/A6/B4/B5/Letter/Legal/Tabloid`，或 `WIDTHxHEIGHT`（pt，如 `400x600`）；默认 A4 |
+| `--margin` | 页边距，四边相同；`24`（pt）/`10mm`/`1cm`/`0.4in`；默认 24pt |
+| `--gap` | 单元格间距；同上单位；默认 8pt |
+| `--scale` | 片段默认缩放：`fit`（等比居中，默认）/`stretch`（拉伸填满） |
+| `--json PATH` | 使用 JSON 布局文件（见 §5） |
+| `--skip-rotated` | 跳过 `rotation != 0` 的页并提示 |
+| `--no-normalize-rotation` | 不归一化旋转页（排查用，可能错位） |
+| `--dry-run` | 只打印规划，不写 PDF |
+| `--dump-plan PATH` | 把实际规划写成 JSON（便于复查/GUI 复用） |
+| `--preview PNG` | 导出后把第 1 页渲染成 PNG |
+| `--dpi N` | 预览分辨率，默认 96 |
+| `-v / -q` | 输出规划细节 / 只输出错误 |
+
+### 4.2 `preview`：PDF 页面转 PNG
+
+```
+python -m pdfcut preview out.pdf -o preview.png --pages 1 --dpi 110
+python -m pdfcut preview out.pdf -o preview.png --pages 1,3-4
+```
+
+### 4.3 `info`：查看 PDF 概况
+
+```
+python -m pdfcut info out.pdf
+```
+
+输出每页尺寸、`rotation`、可提取文字数、图片数、矢量路径数，以及每页开头文字。
+
+### 4.4 退出码
+
+| 码 | 含义 |
+| --- | --- |
+| 0 | 成功 |
+| 1 | 处理失败（文件不存在/损坏/加密/写入失败等），stderr 有中文原因 |
+| 2 | 参数错误（`--cut` 缺失、纸张未知、边距过大、单元格太小、JSON 语法错误等） |
+
+## 5. JSON 布局文件
+
+用 JSON 精确控制「取源页哪个矩形 → 放到目标页哪个格子」。
+
+```json
+{
+  "paper": "A4",
+  "margin": "12mm",
+  "gap": "6mm",
+  "rows": 1,
+  "columns": 2,
+  "sources": ["samples/sample.pdf", "samples/extra.pdf"],
+  "fragments": [
+    {
+      "source": 0,
+      "page": 1,
+      "clip": [30, 20, 280, 320],
+      "cell": [0, 0],
+      "rotate": 0,
+      "scale": "fit"
+    },
+    {
+      "source": "samples/extra.pdf",
+      "page": 1,
+      "clip": [20, 20, 560, 200],
+      "cell": [0, 1],
+      "rotate": 90,
+      "scale": "fit"
+    }
+  ]
+}
+```
+
+```
+python -m pdfcut cut --json samples\layout-demo.json -o out\json-demo.pdf
+```
+
+### 字段
+
+| 字段 | 必填 | 说明 |
+| --- | --- | --- |
+| `source` | 是 | 文件路径字符串，或**命令行输入/`sources` 列表里的下标**（0 开始） |
+| `page` | 是 | 源页码，**1 开始**（与阅读器一致） |
+| `clip` | 是 | `[x0, y0, x1, y1]`，单位 pt，**归一化显示坐标**（左上原点、y 向下，见 §7） |
+| `cell` | 否 | `[row, col]`，0 开始；省略则按行优先填下一个空格 |
+| `rotate` | 否 | `0/90/180/270`（顺时针），默认 0 |
+| `scale` | 否 | `fit`（默认，等比居中）/`stretch`（拉伸） |
+| `new_page` | 否 | `true` 表示该片段从新的输出页开始 |
+
+顶层可选：`paper`、`margin`、`gap`、`rows` + `columns`（或 `layout: "2x2"`）、`sources`。
+**命令行显式给出的 `--paper/--margin/--gap/--layout` 优先于 JSON**。
+
+便利写法：若没有 `fragments`，但有 `sources` + `cut: "2x2"`（或命令行 `--cut`），会按均分规则自动生成片段。
+
+### 规划回读（`--dump-plan`）
+
+`--dump-plan` 写出的 JSON 是实际执行的规划，额外包含只读字段 `paper_size`（pt）和每个片段的 `out_page`（1 开始）。可以直接作为下一次 `--json` 的输入复现同样结果（这两个字段会被忽略）。
+
+## 6. 输出规则
+
+- **片段顺序**：文件顺序 → 页顺序 → 切割行优先（`(0,0) (0,1) ... (1,0) ...`）。
+- **分页**：每页按 `rows × cols` 顺序填格；最后一页不足则留空，**补白页会省略**。
+- **页数** = `ceil(片段数 / 每页格数)`（显式 `cell` / `new_page` 可能引入额外页）。
+- **等比缩放**：`fit` 时按单元格与裁剪块的宽高比取较小缩放，居中；宽高比不同会在单元格内留下白边（可用 `stretch` 拉伸，代价是变形）。
+- **目标矩形**：`x0 = margin + col*(cell_w+gap)`，`cell_w = (paper_w - 2*margin - (cols-1)*gap) / cols`。
+
+## 7. 坐标约定（重要）
+
+- 对外（CLI 提示、JSON `clip`、`info`）一律用 **PyMuPDF 显示坐标**：左上原点、y 向下、单位 pt，且**已应用源页的 `/Rotate`**。
+- 这与 `page.get_text()` 返回的 bbox 完全一致，可以直接拿任何 PyMuPDF 脚本算出的矩形来用。
+- 内部流程：先给每个源文档建一份 **rotation=0 的归一化副本**（`show_pdf_page` 整页矢量复制），再在归一化副本上裁剪。因此 `clip` 永远作用于「用户看到的页面」。
+- 需要 id 原生 PDF 坐标（左下原点）时用 `pdfcut.geometry.display_to_pdf_rect()` / `pdf_to_display_rect()` 换算。详见 [`docs/PLAN.md`](docs/PLAN.md) §4。
+
+## 8. 目录结构
+
+```
+pdf-cut-layout/
+├─ README.md                 本文
+├─ requirements.txt
+├─ pdfcut.py                 脚本入口（= python -m pdfcut）
+├─ pdfcut/
+│  ├─ __main__.py            python -m pdfcut
+│  ├─ cli.py                 子命令 cut/preview/info、参数与错误处理
+│  ├─ geometry.py            纸张尺寸、单位解析、网格/单元格几何
+│  ├─ model.py               Fragment / Plan 数据模型
+│  ├─ planning.py            均分切割、JSON 解析、分页填充
+│  └─ engine.py              打开/归一化源文档、组装输出、自检、预览
+├─ docs/
+│  ├─ PLAN.md                数据模型、坐标系统、旋转页、限制、V1/V2 路线、风险
+│  └─ VERIFY.md              V0 实测记录（命令 + 输出 + 预览图）
+├─ samples/                  测试 PDF 与 JSON 示例
+│  ├─ sample.pdf             2 页 A4：中文/矩形/线条/图片，四象限标记
+│  ├─ extra.pdf              1 页横向，用于多文件测试
+│  ├─ rotated.pdf            第 2 页 rotation=90，用于旋转归一化测试
+│  ├─ locked.pdf             加密 PDF，用于错误路径
+│  ├─ logo.png               测试图片
+│  └─ layout-demo.json       JSON 布局示例
+├─ tests/
+│  ├─ make_sample.py         生成测试 PDF
+│  ├─ verify.py              输出自检（页数/尺寸/文字/边界/未栅格化）
+│  └─ smoke.py               18 个端到端用例（成功 + 错误路径）
+└─ out/                      运行产物（可随时删除）
+```
+
+## 9. 验证
+
+```powershell
+python tests\smoke.py     # 18/18 用例：成功路径 + 参数/文件错误 + 输出自检
+```
+
+`tests/verify.py` 会独立检查：
+
+| 项 | 内容 |
+| --- | --- |
+| A | 输出页数 == 规划页数 |
+| B | 每页尺寸 ≈ 目标纸张（±0.5pt） |
+| C | 每页仍可提取文字（不是图片） |
+| D | 每个片段的文字内容完整出现在目标单元格内 |
+| E | 单元格间隙与页边距没有内容"成片"溢出（渲染像素检查） |
+| F | 页面中没有覆盖 >60% 的位图（证明没整页栅格化） |
+
+实测结果与截图见 [`docs/VERIFY.md`](docs/VERIFY.md)。
+
+## 10. V0 已知限制
+
+| 限制 | 表现 | 后续 |
+| --- | --- | --- |
+| 注释/表单/链接/书签不复制 | 输出丢失高亮、批注、表单外观、超链接、大纲；命令会打印警告 | V2 用 `copy_annot` + `insert_link` 手工迁移 |
+| 跨页裁切不支持 | 一个 `clip` 必须落在单页内 | V2 支持自动拆片 |
+| 切割线是硬切 | 线/文字正好穿过切线时会被截断，边缘字符判定可能差 1 个 | 属几何切割固有行为；V1 提供「按内容边界吸附」 |
+| 旋转页被归一化 | 输出页 `rotation` 都是 0，视觉与原页一致但不保留 `/Rotate` 标记 | 可加「保留旋转标记」选项 |
+| 单元格与块比例不同会留白 | `fit` 等比缩放，上下或左右有白边 | 用 `stretch` 或调整 `margin/gap/纸张` |
+| 不保留空白页占位 | 末页不足一格的部分留白，不补整页 | 现有行为，符合省纸目的 |
+| 超大/超多页文档内存翻倍 | 归一化副本常驻内存 | V1 按页惰性归一化 |
+| 加密 PDF | 直接报错退出（退出码 1） | 可加密码参数 |
+| 覆盖输出 | `-o` 指向已存在文件会直接覆盖 | 需要 `--force` 语义再加 |
+
+## 11. 下一步（V1 GUI）
+
+PySide6 + `QGraphicsView`，复用现有 `planning` / `engine`（GUI 只负责产出 `Plan`）：
+
+1. 源页画布：缩放/平移、拖动框选生成片段；
+2. 目标页画布：网格 + 缩略图预览，拖放/交换/删除/旋转（R 键）；
+3. 参数面板：纸张、边距、间距、行列、fit/stretch；
+4. 一键 N×M 均分；
+5. 工程保存/加载用同一套 JSON（与 CLI 完全互通）；
+6. 导出直接调用 `engine.compose()`，保证 GUI 与 CLI 结果一致。
+
+详细路线与风险清单见 [`docs/PLAN.md`](docs/PLAN.md) §10–§12。

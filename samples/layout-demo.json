@@ -1,0 +1,26 @@
+{
+  "paper": "A4",
+  "margin": "12mm",
+  "gap": "6mm",
+  "rows": 1,
+  "columns": 2,
+  "sources": ["samples/sample.pdf", "samples/extra.pdf"],
+  "fragments": [
+    {
+      "source": 0,
+      "page": 1,
+      "clip": [30, 20, 280, 320],
+      "cell": [0, 0],
+      "rotate": 0,
+      "scale": "fit"
+    },
+    {
+      "source": 1,
+      "page": 1,
+      "clip": [20, 20, 560, 200],
+      "cell": [0, 1],
+      "rotate": 90,
+      "scale": "fit"
+    }
+  ]
+}

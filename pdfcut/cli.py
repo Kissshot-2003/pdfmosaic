@@ -1,0 +1,403 @@
+"""命令行入口：cut / preview / info。"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+
+from . import __version__
+from .engine import (
+    PdfCutError,
+    Reporter,
+    close_sources,
+    compose,
+    document_stats,
+    open_source,
+    render_preview,
+    save_document,
+)
+from .geometry import ParameterError, parse_grid
+from .planning import (
+    SourceInfo,
+    load_json_layout,
+    plan_from_cut,
+    plan_from_json,
+    plan_to_dict,
+)
+from .model import Plan
+
+EXAMPLES = """示例:
+  # 把 sample.pdf 每页切成 2x2，再按 2x2 排到 A4 上
+  python -m pdfcut cut sample.pdf --cut 2x2 --layout 2x2 --paper A4 -o out.pdf
+
+  # 多文件，按命令行顺序拼接；边距/间距用 mm
+  python -m pdfcut cut a.pdf b.pdf --cut 1x2 --layout 3x2 --paper A3 \\
+      --margin 10mm --gap 5mm -o out.pdf
+
+  # 用 JSON 自定义裁剪矩形
+  python -m pdfcut cut --json layout.json -o out.pdf
+
+  # 只看规划，不写文件
+  python -m pdfcut cut sample.pdf --cut 2x2 --dry-run
+
+  # 渲染预览图 / 查看 PDF 信息
+  python -m pdfcut preview out.pdf -o preview.png --dpi 110
+  python -m pdfcut info out.pdf
+"""
+
+
+def _add_common(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("-q", "--quiet", action="store_true", help="只输出错误")
+    parser.add_argument("-v", "--verbose", action="store_true", help="输出规划细节")
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="pdfcut",
+        description="PDF 块级切割重组：把页面切成矩形块，按网格重排到新纸张，保持矢量/文字。",
+        epilog=EXAMPLES,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    parser.add_argument("--version", action="version", version=f"pdfcut {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True, metavar="{cut,preview,info}")
+
+    cut = sub.add_parser(
+        "cut",
+        help="切割并重排，导出新 PDF",
+        description="切割源 PDF 并按网格排到新纸张上导出。",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=EXAMPLES,
+    )
+    cut.add_argument("inputs", nargs="*", help="输入 PDF（按顺序处理）")
+    cut.add_argument(
+        "-o",
+        "--output",
+        default=None,
+        help="输出 PDF 路径（--dry-run 时可省略）",
+    )
+    cut.add_argument(
+        "--cut",
+        metavar="RxC",
+        help="把每个源页均分成 R 行 x C 列，例如 2x2、1x3",
+    )
+    cut.add_argument(
+        "--layout",
+        metavar="RxC",
+        default=None,
+        help="每张输出纸的网格，例如 2x2（默认 2x2）",
+    )
+    cut.add_argument("--paper", default=None, help="纸张：A4/A3/A5/B4/B5/Letter/Legal，或 WxH(pt)")
+    cut.add_argument("--margin", default=None, help="页边距，如 24、10mm、1cm、0.4in（默认 24pt）")
+    cut.add_argument("--gap", default=None, help="单元格间距，如 8、4mm（默认 8pt）")
+    cut.add_argument(
+        "--scale",
+        choices=("fit", "stretch"),
+        default="fit",
+        help="默认缩放方式：fit=等比居中（默认），stretch=拉伸填满",
+    )
+    cut.add_argument("--json", metavar="PATH", help="JSON 布局文件（见 README）")
+    rotation = cut.add_mutually_exclusive_group()
+    rotation.add_argument(
+        "--skip-rotated",
+        action="store_true",
+        help="跳过 rotation!=0 的页（默认是归一化后正常处理）",
+    )
+    rotation.add_argument(
+        "--no-normalize-rotation",
+        action="store_true",
+        help="不归一化旋转页（排查用，结果可能错位）",
+    )
+    cut.add_argument("--dry-run", action="store_true", help="只打印规划，不写文件")
+    cut.add_argument("--dump-plan", metavar="PATH", help="把规划结果写成 JSON 便于复查")
+    cut.add_argument("--preview", metavar="PNG", help="导出后把第 1 页渲染为 PNG")
+    cut.add_argument("--dpi", type=int, default=96, help="预览 DPI（默认 96）")
+    _add_common(cut)
+    cut.set_defaults(func=cmd_cut)
+
+    prev = sub.add_parser("preview", help="把 PDF 页面渲染成 PNG")
+    prev.add_argument("input", help="PDF 路径")
+    prev.add_argument("-o", "--output", required=True, help="输出 PNG 路径")
+    prev.add_argument("--pages", default="1", help="页码，如 1、1,3、2-4、all（默认 1）")
+    prev.add_argument("--dpi", type=int, default=96, help="渲染 DPI（默认 96）")
+    _add_common(prev)
+    prev.set_defaults(func=cmd_preview)
+
+    info = sub.add_parser("info", help="查看 PDF 页数/尺寸/文字量")
+    info.add_argument("input", help="PDF 路径")
+    _add_common(info)
+    info.set_defaults(func=cmd_info)
+
+    return parser
+
+
+# --------------------------------------------------------------------------
+# cut
+# --------------------------------------------------------------------------
+
+
+def _parse_page_list(text: str, page_count: int) -> list[int]:
+    text = text.strip().lower()
+    if text == "all":
+        return list(range(1, page_count + 1))
+    pages: list[int] = []
+    for part in text.replace("，", ",").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            a, b = part.split("-", 1)
+            if not a.isdigit() or not b.isdigit():
+                raise ParameterError(f"--pages 格式不正确：{text!r}")
+            start, end = int(a), int(b)
+            if start > end:
+                start, end = end, start
+            pages.extend(range(start, end + 1))
+        else:
+            if not part.isdigit():
+                raise ParameterError(f"--pages 格式不正确：{text!r}")
+            pages.append(int(part))
+    pages = sorted({p for p in pages if 1 <= p <= page_count})
+    if not pages:
+        raise ParameterError(f"--pages 没有落在 1..{page_count} 范围内：{text!r}")
+    return pages
+
+
+def _collect_source_paths(args: argparse.Namespace, data: dict | None) -> list[str]:
+    """命令行输入 + JSON sources + fragments 里出现的路径，按顺序去重。"""
+    ordered: list[str] = []
+    seen: set[str] = set()
+
+    def add(path: str) -> None:
+        key = os.path.normcase(os.path.abspath(path))
+        if key not in seen:
+            seen.add(key)
+            ordered.append(path)
+
+    for path in args.inputs:
+        add(path)
+    if data:
+        raw_sources = data.get("sources") or []
+        if not isinstance(raw_sources, list):
+            raise ParameterError("JSON 的 sources 必须是路径数组")
+        for item in raw_sources:
+            if not isinstance(item, str):
+                raise ParameterError(f"JSON sources 里必须是字符串路径：{item!r}")
+            add(item)
+        for frag in data.get("fragments") or []:
+            if isinstance(frag, dict) and isinstance(frag.get("source"), str):
+                add(frag["source"])
+    return ordered
+
+
+def _build_registry(paths: list[str]) -> dict[str, int]:
+    registry: dict[str, int] = {}
+    for idx, path in enumerate(paths):
+        registry[path] = idx
+        registry[os.path.normcase(os.path.abspath(path))] = idx
+        registry[path.replace("\\", "/")] = idx
+    return registry
+
+
+def cmd_cut(args: argparse.Namespace) -> int:
+    rep = Reporter(quiet=args.quiet, verbose=args.verbose)
+    data = load_json_layout(args.json) if args.json else None
+    paths = _collect_source_paths(args, data)
+    if not paths:
+        raise ParameterError(
+            "没有输入文件：请给出 PDF 路径，或改用 --json 指定布局文件"
+        )
+
+    if args.json is None and not args.cut:
+        raise ParameterError(
+            "缺少 --cut（例如 --cut 2x2），或改用 --json 提供自定义裁剪"
+        )
+    if args.output is None and not args.dry_run:
+        raise ParameterError("缺少 -o/--output（输出 PDF 路径；--dry-run 时可省略）")
+    if args.json is not None and args.cut and data.get("fragments"):
+        rep.warn("--json 已包含 fragments，命令行的 --cut 被忽略")
+
+    cut_rows = cut_cols = 0
+    layout_rows = layout_cols = 0
+    if args.json is None:
+        cut_rows, cut_cols = parse_grid(args.cut, "--cut")
+        layout_rows, layout_cols = parse_grid(args.layout or "2x2", "--layout")
+
+    rotation = "skip" if args.skip_rotated else ("raw" if args.no_normalize_rotation else "normalize")
+
+    sources = []
+    try:
+        for path in paths:
+            src = open_source(path, rotation=rotation, reporter=rep)
+            sources.append(src)
+            rep.info(
+                f"打开 {path}：{src.doc.page_count} 页，"
+                f"可用 {src.usable_count} 页，跳过 {len(src.unusable)} 页"
+            )
+
+        infos: list[SourceInfo] = [s.info() for s in sources]
+
+        if args.json is not None:
+            plan = plan_from_json(
+                data,
+                infos,
+                _build_registry(paths),
+                cli_paper=args.paper,
+                cli_margin=args.margin,
+                cli_gap=args.gap,
+                cli_layout=args.layout,
+                cli_cut=args.cut,
+                default_scale=args.scale,
+                warn=rep.warn,
+            )
+        else:
+            grid = _grid_from_args(args, layout_rows, layout_cols)
+            plan = plan_from_cut(
+                infos, grid, cut_rows, cut_cols, args.scale, warn=rep.warn
+            )
+
+        _report_plan(plan, sources, rep, args)
+        if args.dump_plan:
+            _dump_plan(plan, args.dump_plan)
+            rep.note(f"规划已写入：{os.path.abspath(args.dump_plan)}")
+        if args.dry_run:
+            rep.note("--dry-run：未写出 PDF")
+            return 0
+
+        out_doc = compose(plan, sources)
+        try:
+            save_document(out_doc, args.output)
+            out_pages = out_doc.page_count
+        finally:
+            out_doc.close()
+
+        stats = document_stats(args.output)
+        _report_output(args, stats, plan, out_pages, rep)
+
+        if args.preview:
+            pngs = render_preview(args.output, args.preview, [1], args.dpi)
+            for png in pngs:
+                rep.note(f"预览图：{os.path.abspath(png)}")
+
+        if stats["page_count"] != plan.page_count:
+            rep.warn(
+                f"输出页数 {stats['page_count']} 与规划页数 {plan.page_count} 不一致"
+            )
+        total_text = sum(p["text_len"] for p in stats["pages"])
+        if total_text == 0 and plan.fragment_count:
+            rep.warn("输出不含可提取文字：源 PDF 可能是扫描件（纯图片），这不代表栅格化")
+        return 0
+    finally:
+        close_sources(sources)
+
+
+def _grid_from_args(args: argparse.Namespace, rows: int, cols: int):
+    from .geometry import Grid, parse_dimension, resolve_paper
+
+    name, w, h = resolve_paper(args.paper or "A4")
+    grid = Grid(
+        paper_name=name,
+        paper_w=w,
+        paper_h=h,
+        margin=parse_dimension(args.margin if args.margin is not None else 24, "--margin"),
+        gap=parse_dimension(args.gap if args.gap is not None else 8, "--gap"),
+        rows=rows,
+        cols=cols,
+    )
+    grid.validate()
+    return grid
+
+
+def _report_plan(plan: Plan, sources, rep: Reporter, args: argparse.Namespace) -> None:
+    pages_in = sum(s.doc.page_count for s in sources)
+    skipped = sum(len(s.unusable) for s in sources)
+    rep.note(
+        f"输入：{len(sources)} 个文件，共 {pages_in} 页"
+        + (f"（跳过 {skipped} 页）" if skipped else "")
+    )
+    rep.note(f"布局：{plan.grid.describe()}")
+    rep.note(f"规划：{plan.summary()}")
+    if args.verbose:
+        for page_no, frags in enumerate(plan.pages):
+            rep.note(f"  输出第 {page_no + 1} 页：{len(frags)} 个片段")
+            for frag in frags:
+                rep.note(
+                    f"    单元格({frag.row},{frag.col}) ← {frag.spec.label()}"
+                    f"  scale={frag.spec.scale} rotate={frag.spec.rotate}"
+                )
+
+
+def _dump_plan(plan: Plan, path: str) -> None:
+    import json
+
+    out_dir = os.path.dirname(os.path.abspath(path))
+    if out_dir and not os.path.isdir(out_dir):
+        os.makedirs(out_dir, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(plan_to_dict(plan), fh, ensure_ascii=False, indent=2)
+
+
+def _report_output(args, stats: dict, plan: Plan, out_pages: int, rep: Reporter) -> None:
+    rep.note(f"输出：{os.path.abspath(args.output)}（{stats['size_bytes']} 字节，{out_pages} 页）")
+    for page in stats["pages"]:
+        rep.note(
+            f"  第{page['page']}页 {page['width']:.2f}x{page['height']:.2f}pt "
+            f"文字 {page['text_len']} 字符 / 图片 {page['images']} / 矢量 {page['drawings']}"
+        )
+    rep.note(
+        f"合计：{plan.fragment_count} 个片段 → {out_pages} 页"
+        f"（每页 {plan.grid.cells_per_page} 格，期望 {plan.page_count} 页）"
+    )
+
+
+# --------------------------------------------------------------------------
+# preview / info
+# --------------------------------------------------------------------------
+
+
+def cmd_preview(args: argparse.Namespace) -> int:
+    rep = Reporter(quiet=args.quiet, verbose=args.verbose)
+    if args.dpi <= 0 or args.dpi > 1200:
+        raise ParameterError(f"--dpi 需在 1..1200 之间：{args.dpi}")
+    stats = document_stats(args.input)
+    pages = _parse_page_list(args.pages, stats["page_count"])
+    pngs = render_preview(args.input, args.output, pages, args.dpi)
+    for png in pngs:
+        rep.note(f"已写出：{os.path.abspath(png)}")
+    return 0
+
+
+def cmd_info(args: argparse.Namespace) -> int:
+    stats = document_stats(args.input)
+    print(f"文件：{os.path.abspath(args.input)}（{stats['size_bytes']} 字节）")
+    print(f"页数：{stats['page_count']}")
+    for page in stats["pages"]:
+        head = page["text_head"]
+        print(
+            f"  第{page['page']}页 {page['width']:.2f}x{page['height']:.2f}pt "
+            f"rotation={page['rotation']} 文字 {page['text_len']} 字符 "
+            f"图片 {page['images']} 矢量 {page['drawings']}"
+            + (f" | {head}" if head else "")
+        )
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except ParameterError as exc:
+        print(f"参数错误：{exc}", file=sys.stderr)
+        print("用 python -m pdfcut cut --help 查看用法", file=sys.stderr)
+        return 2
+    except PdfCutError as exc:
+        print(f"处理失败：{exc}", file=sys.stderr)
+        return 1
+    except KeyboardInterrupt:
+        print("已中断", file=sys.stderr)
+        return 130
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())
