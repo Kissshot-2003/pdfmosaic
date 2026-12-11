@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 
 import fitz
 
+from .geometry import clip_rect_to_visible, target_rect
 from .model import Plan
 from .planning import SourceInfo
 
@@ -177,10 +178,14 @@ def close_sources(sources: list[SourceDoc]) -> None:
             pass
 
 
-def compose(plan: Plan, sources: list[SourceDoc]) -> fitz.Document:
-    """按 Plan 生成输出文档（纯矢量复制）。"""
+def compose(plan: Plan, sources: list[SourceDoc], on_overflow=None) -> fitz.Document:
+    """按 Plan 生成输出文档（纯矢量复制）。
+
+    ``on_overflow(spec, page_no)` 会在片段超出纸张页边时回调（仍按页面裁剪后放置）。
+    """
     out = fitz.open()
     grid = plan.grid
+    page_rect = fitz.Rect(0, 0, grid.paper_w, grid.paper_h)
     for page_no, frags in enumerate(plan.pages):
         page = out.new_page(width=grid.paper_w, height=grid.paper_h)
         for frag in frags:
@@ -189,11 +194,34 @@ def compose(plan: Plan, sources: list[SourceDoc]) -> fitz.Document:
             work_pno = src.work_page_no(spec.page_index)
             if work_pno < 0:
                 raise PdfCutError(f"片段引用了不可用的页面：{spec.label()}")
-            target = fitz.Rect(*grid.cell_rect(frag.row, frag.col))
+            cell = grid.cell_rect(frag.row, frag.col)
+            target = target_rect(
+                cell,
+                getattr(spec, "offset_dx", 0.0),
+                getattr(spec, "offset_dy", 0.0),
+                getattr(spec, "user_scale", 1.0),
+            )
+            target_r = fitz.Rect(*target)
+            visible = target_r & page_rect
             clip = fitz.Rect(*spec.clip)
+            if visible.is_empty:
+                if on_overflow is not None:
+                    on_overflow(spec, page_no)
+                continue
+            if visible != target_r:
+                if on_overflow is not None:
+                    on_overflow(spec, page_no)
+                clip = fitz.Rect(
+                    *clip_rect_to_visible(
+                        spec.clip,
+                        (target_r.x0, target_r.y0, target_r.x1, target_r.y1),
+                        (visible.x0, visible.y0, visible.x1, visible.y1),
+                    )
+                )
+                target_r = visible
             try:
                 page.show_pdf_page(
-                    target,
+                    target_r,
                     src.work,
                     work_pno,
                     clip=clip,

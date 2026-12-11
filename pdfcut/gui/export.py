@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Callable
 
 from ..engine import PdfCutError, compose, document_stats, save_document
-from ..geometry import Grid, resolve_paper
+from ..geometry import Grid, resolve_paper, target_rect
 from ..model import Fragment, FragmentSpec, Plan
 from .content import effective_clip
 from .state import OutputPage
@@ -150,6 +150,9 @@ def build_plan(
                 rotate=fragment.rotate % 360,
                 scale="fit",
                 new_page=False,
+                offset_dx=fragment.offset_dx,
+                offset_dy=fragment.offset_dy,
+                user_scale=fragment.scale,
             )
             frags.append(
                 Fragment(spec=spec, page_no=page_index, row=row, col=col)
@@ -161,6 +164,28 @@ def build_plan(
         pages=plan_pages,
         source_paths=[d.path for d in documents],
     )
+
+
+def overflow_count(plan: Plan) -> int:
+    """超出纸张页边的片段数量（导出时会被裁到页面）。"""
+    grid = plan.grid
+    count = 0
+    for frag in plan.iter_fragments():
+        spec = frag.spec
+        target = target_rect(
+            grid.cell_rect(frag.row, frag.col),
+            getattr(spec, "offset_dx", 0.0),
+            getattr(spec, "offset_dy", 0.0),
+            getattr(spec, "user_scale", 1.0),
+        )
+        if (
+            target[0] < -0.01
+            or target[1] < -0.01
+            or target[2] > grid.paper_w + 0.01
+            or target[3] > grid.paper_h + 0.01
+        ):
+            count += 1
+    return count
 
 
 def export_pdf(plan: Plan, sources, output: str) -> dict:

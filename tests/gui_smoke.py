@@ -515,7 +515,7 @@ def main() -> int:
     saved = win.save_project_to(project_path)
     check(os.path.isfile(saved), "工程文件已保存", saved)
     raw = json.load(open(saved, encoding="utf-8"))
-    check(raw.get("schemaVersion") == 2, "工程 schemaVersion=2", str(raw.get("schemaVersion")))
+    check(raw.get("schemaVersion") == 3, "工程 schemaVersion=3", str(raw.get("schemaVersion")))
     check(isinstance(raw.get("pages"), list) and len(raw["pages"]) == win.store.page_count,
           "工程写入 pages", f"{len(raw.get('pages') or [])} 页")
     check(len(raw.get("sources", [])) == 2, "工程记录 2 个源文件")
@@ -577,7 +577,7 @@ def main() -> int:
     plan, conflicts = win._plan_and_conflicts()
     dialog = LayoutPreviewDialog(plan, [d.source for d in win.documents], win)
     app.processEvents()
-    check(dialog._page_count == 1, "预览生成 1 页", str(dialog._page_count))
+    check(dialog._page_count() == 1, "预览生成 1 页", str(dialog._page_count()))
     check("拼版预览" in dialog.title.text(), "预览标题", dialog.title.text()[:30])
     check(not dialog.btn_next.isEnabled() and not dialog.btn_prev.isEnabled(), "单页时翻页按钮禁用")
     dialog.close()
@@ -594,7 +594,7 @@ def main() -> int:
     plan2, _ = win._plan_and_conflicts()
     dialog2 = LayoutPreviewDialog(plan2, [d.source for d in win.documents], win)
     app.processEvents()
-    check(dialog2._page_count == 2, "5 片段预览为 2 页", str(dialog2._page_count))
+    check(dialog2._page_count() == 2, "5 片段预览为 2 页", str(dialog2._page_count()))
     dialog2._goto(2)
     app.processEvents()
     check(
@@ -933,6 +933,230 @@ def main() -> int:
         "GUI 批量输出文件",
     )
     dialog.close()
+
+    # 25) 片段偏移/缩放属性 + 导出 bbox + 越界裁剪
+    from pdfcut.geometry import target_rect  # noqa: PLC0415
+    from pdfcut.gui.export import overflow_count  # noqa: PLC0415
+
+    win.load_project(project_path)
+    app.processEvents()
+    win._select_fragment(0)
+    win.spin_dx.setValue(30.0)
+    win.spin_dy.setValue(20.0)
+    win.spin_scale.setValue(0.8)
+    win._apply_transform_from_spins()
+    app.processEvents()
+    frag0 = win.store.fragments[0]
+    check(
+        (frag0.offset_dx, frag0.offset_dy, frag0.scale) == (30.0, 20.0, 0.8),
+        "属性设置偏移/缩放",
+        f"{frag0.offset_dx},{frag0.offset_dy},{frag0.scale}",
+    )
+
+    win._select_fragment(2)
+    win.spin_scale.setValue(1.2)
+    win._apply_transform_from_spins()
+    app.processEvents()
+    plan, _ = win._plan_and_conflicts()
+    over = overflow_count(plan)
+    check(over >= 1, "放大后片段超出页面", str(over))
+
+    tpdf = os.path.join(OUT, "gui-v19-transform.pdf")
+    win.export_to(tpdf)
+    grid = win._layout_grid
+    loc0 = win.store.locate(win.store.fragments[0].uid)
+    cell0 = grid.cell_rect(loc0[1], loc0[2])
+    expected = target_rect(cell0, 30.0, 20.0, 0.8)
+    doc = fitz.open(tpdf)
+    try:
+        text_in_target = "".join(
+            doc[0].get_text("text", clip=fitz.Rect(*expected)).split()
+        )
+        check(
+            len(text_in_target) > 0,
+            "导出片段内容位于偏移/缩放后的目标矩形内",
+            f"target={[round(v,1) for v in expected]} text={text_in_target[:20]}",
+        )
+        page_text = "".join(doc[0].get_text().split())
+        check("TOK-B2" in page_text, "越界片段内容仍导出（已裁切）")
+        spill = [
+            s["bbox"]
+            for b in doc[0].get_text("dict")["blocks"]
+            for line in b.get("lines", [])
+            for s in line["spans"]
+            if s["bbox"][0] < -0.5
+            or s["bbox"][1] < -0.5
+            or s["bbox"][2] > 595.78
+            or s["bbox"][3] > 842.39
+        ]
+        check(not spill, "导出内容不越出纸张页边（已裁切）", f"{len(spill)} 处越界")
+    finally:
+        doc.close()
+
+    # 26) 预览可编辑：拖动 / 方向键 / 角缩放 / 双击重置 / 撤销 / 还原
+    win.load_project(project_path)
+    app.processEvents()
+    win._select_fragment(0)
+    plan, _ = win._plan_and_conflicts()
+    editor = LayoutPreviewDialog(
+        plan,
+        [d.source for d in win.documents],
+        win,
+        store=win.store,
+        documents=win.documents,
+        host=win,
+    )
+    app.processEvents()
+    check(editor._page_count() == 1, "可编辑预览：1 页")
+    editor.view.set_selected(0)
+    editor._on_selection(0)
+    check("片段 1" in editor.info.text(), "预览显示选中片段信息", editor.info.text()[:30])
+
+    # 真实鼠标拖动预览片段
+    editor.show()
+    app.processEvents()
+    pv = editor.view
+    center = pv.item_rect(0).center()
+    p_start = pv.mapFromScene(center)
+    p_end = pv.mapFromScene(center + QPointF(14.0, 8.0))
+    editor._on_edit_started()
+    QTest.mousePress(pv.viewport(), Qt.LeftButton, Qt.NoModifier, p_start)
+    QTest.mouseMove(pv.viewport(), p_end)
+    QTest.mouseRelease(pv.viewport(), Qt.LeftButton, Qt.NoModifier, p_end)
+    editor._on_edit_finished()
+    frag = win.store.fragments[0]
+    check(
+        frag.offset_dx != 0.0 or frag.offset_dy != 0.0,
+        "预览真实鼠标拖动写回 offset",
+        f"{frag.offset_dx:.1f},{frag.offset_dy:.1f}",
+    )
+
+    editor._on_edit_started()
+    editor.view.drag_transform(0, "move", (20.0, 10.0))
+    editor._on_edit_finished()
+    frag = win.store.fragments[0]
+    check(
+        abs(frag.offset_dx) > 1 or abs(frag.offset_dy) > 1,
+        "预览拖动写回 offset",
+        f"{frag.offset_dx:.1f},{frag.offset_dy:.1f}",
+    )
+
+    before = win.store.fragments[0].offset_dx
+    editor._on_nudge(0, 1.0, 0.0)
+    check(
+        abs(win.store.fragments[0].offset_dx - (before + 1.0)) < 0.01,
+        "预览方向键微调 1pt",
+    )
+
+    before_scale = win.store.fragments[0].scale
+    editor._on_edit_started()
+    editor.view.drag_transform(0, "resize", (60.0, 60.0))
+    editor._on_edit_finished()
+    check(
+        abs(win.store.fragments[0].scale - before_scale) > 0.01,
+        "预览角手柄缩放",
+        f"{before_scale:.2f} → {win.store.fragments[0].scale:.2f}",
+    )
+
+    editor._on_reset(0)
+    check(
+        win.store.fragments[0].offset_dx == 0.0
+        and win.store.fragments[0].offset_dy == 0.0
+        and win.store.fragments[0].scale == 1.0,
+        "预览双击重置",
+    )
+    win.undo()
+    app.processEvents()
+    check(
+        (win.store.fragments[0].offset_dx, win.store.fragments[0].scale) != (0.0, 1.0),
+        "预览编辑进入统一撤销栈",
+    )
+    editor._restore()
+    app.processEvents()
+    check(
+        win.store.fragments[0].offset_dx == 0.0
+        and win.store.fragments[0].scale == 1.0,
+        "还原到打开预览时",
+    )
+    editor.close()
+
+    # 27) 预览吸附页面左边
+    win.load_project(project_path)
+    app.processEvents()
+    win._select_fragment(0)
+    plan, _ = win._plan_and_conflicts()
+    editor2 = LayoutPreviewDialog(
+        plan,
+        [d.source for d in win.documents],
+        win,
+        store=win.store,
+        documents=win.documents,
+        host=win,
+    )
+    app.processEvents()
+    editor2._on_edit_started()
+    editor2.view.drag_transform(0, "move", (-21.0, 0.0))
+    editor2._on_edit_finished()
+    cell, dx, dy, scale = editor2.view.state(0)
+    rect = target_rect(cell, dx, dy, scale)
+    check(abs(rect[0]) < 0.6, "预览吸附到页面左边", f"left={rect[0]:.2f}")
+    editor2._restore()
+    editor2.close()
+
+    # 28) 工程往返：offset/scale（schema 3），schema 2 默认 0/1
+    win.load_project(project_path)
+    app.processEvents()
+    win._select_fragment(0)
+    win.spin_dx.setValue(30.0)
+    win.spin_dy.setValue(20.0)
+    win.spin_scale.setValue(0.8)
+    win._apply_transform_from_spins()
+    win._select_fragment(1)
+    win.spin_scale.setValue(1.2)
+    win._apply_transform_from_spins()
+    app.processEvents()
+    v19_project = os.path.join(OUT, "gui-v19.pdfcut")
+    win.save_project_to(v19_project)
+    raw_v3 = json.load(open(v19_project, encoding="utf-8"))
+    check(raw_v3["schemaVersion"] == 3, "工程 schemaVersion=3", str(raw_v3["schemaVersion"]))
+    check(
+        abs(raw_v3["fragments"][0]["offset_dx"] - 30.0) < 0.01
+        and abs(raw_v3["fragments"][0]["scale"] - 0.8) < 0.001,
+        "工程写入 offset/scale",
+    )
+    win._reset_workspace()
+    app.processEvents()
+    win.load_project(v19_project)
+    app.processEvents()
+    check(
+        abs(win.store.fragments[0].offset_dx - 30.0) < 0.01
+        and abs(win.store.fragments[0].offset_dy - 20.0) < 0.01
+        and abs(win.store.fragments[0].scale - 0.8) < 0.001,
+        "工程恢复偏移/缩放",
+    )
+    check(
+        abs(win.store.fragments[1].scale - 1.2) < 0.001,
+        "工程恢复第二片段缩放",
+    )
+
+    legacy2 = json.load(open(v19_project, encoding="utf-8"))
+    legacy2["schemaVersion"] = 2
+    for entry in legacy2["fragments"]:
+        entry.pop("offset_dx", None)
+        entry.pop("offset_dy", None)
+        entry.pop("scale", None)
+    legacy2_path = os.path.join(OUT, "gui-v19-legacy2.pdfcut")
+    with open(legacy2_path, "w", encoding="utf-8") as fh:
+        json.dump(legacy2, fh, ensure_ascii=False, indent=2)
+    win.load_project(legacy2_path, relocator=lambda missing: {})
+    app.processEvents()
+    check(
+        all(
+            f.offset_dx == 0.0 and f.offset_dy == 0.0 and f.scale == 1.0
+            for f in win.store.fragments
+        ),
+        "schema 2 旧工程默认 offset=0 / scale=1",
+    )
 
     win.dirty = False
     win.close()

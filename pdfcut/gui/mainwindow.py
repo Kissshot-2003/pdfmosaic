@@ -53,7 +53,7 @@ from ..model import Plan
 from ..templates import list_templates, save_template, user_dir
 from .batch_dialog import BatchDialog
 from .canvas import PageView
-from .export import build_grid, build_plan, export_pdf
+from .export import build_grid, build_plan, export_pdf, overflow_count
 from .layout_preview import LayoutPreviewDialog
 from .preview import ExportPreviewDialog
 from .project import ProjectError, build_project, read_project, write_project
@@ -508,6 +508,18 @@ class MainWindow(QMainWindow):
         trim_row.addWidget(self.btn_trim_all)
         frag_layout.addLayout(trim_row)
 
+        transform_row = QHBoxLayout()
+        self.spin_dx = self._make_transform_spin("dx ", -1000.0, 1000.0, 1.0, 1)
+        self.spin_dy = self._make_transform_spin("dy ", -1000.0, 1000.0, 1.0, 1)
+        self.spin_scale = self._make_transform_spin("×", 0.2, 3.0, 0.05, 2)
+        self.btn_reset_transform = QPushButton("重置位置/缩放")
+        self.btn_reset_transform.setFixedHeight(26)
+        transform_row.addWidget(self.spin_dx)
+        transform_row.addWidget(self.spin_dy)
+        transform_row.addWidget(self.spin_scale)
+        transform_row.addWidget(self.btn_reset_transform)
+        frag_layout.addLayout(transform_row)
+
         page_group = QGroupBox("输出页")
         page_layout = QVBoxLayout(page_group)
         page_layout.setContentsMargins(8, 8, 8, 8)
@@ -647,6 +659,19 @@ class MainWindow(QMainWindow):
         spin.editingFinished.connect(self._apply_geometry_from_spins)
         return spin
 
+    def _make_transform_spin(
+        self, prefix: str, low: float, high: float, step: float, decimals: int
+    ) -> QDoubleSpinBox:
+        spin = QDoubleSpinBox()
+        spin.setPrefix(prefix)
+        spin.setRange(low, high)
+        spin.setSingleStep(step)
+        spin.setDecimals(decimals)
+        spin.setFixedHeight(26)
+        spin.setKeyboardTracking(False)
+        spin.editingFinished.connect(self._apply_transform_from_spins)
+        return spin
+
     def _connect(self) -> None:
         self._cell_timer = QTimer(self)
         self._cell_timer.setSingleShot(True)
@@ -677,6 +702,7 @@ class MainWindow(QMainWindow):
         self.canvas.set_snap_enabled(self.act_snap.isChecked())
         self.chk_trim.toggled.connect(self._on_trim_toggled)
         self.btn_trim_all.clicked.connect(self._apply_trim_all)
+        self.btn_reset_transform.clicked.connect(self._reset_transform)
         self.tree.itemClicked.connect(self._on_tree_clicked)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
         self.tree.sourcePageMoved.connect(self._on_source_page_moved)
@@ -1150,6 +1176,10 @@ class MainWindow(QMainWindow):
             text += f" ↻{fragment.rotate % 360}°"
         if fragment.trim:
             text += " ✂"
+        if abs(fragment.offset_dx) > 0.01 or abs(fragment.offset_dy) > 0.01:
+            text += f"　偏移({fragment.offset_dx:+.0f},{fragment.offset_dy:+.0f})pt"
+        if abs(fragment.scale - 1.0) > 0.005:
+            text += f" ×{fragment.scale:.2f}"
         self.selection_label.setText(text)
 
     def _refresh_fragment_list(self, select_index: int | None = None) -> None:
@@ -1232,7 +1262,46 @@ class MainWindow(QMainWindow):
         self.chk_trim.blockSignals(False)
         self.chk_trim.setEnabled(has)
         self.btn_trim_all.setEnabled(bool(len(self.store)))
+
+        for spin, value in (
+            (self.spin_dx, fragment.offset_dx if fragment is not None else 0.0),
+            (self.spin_dy, fragment.offset_dy if fragment is not None else 0.0),
+            (self.spin_scale, fragment.scale if fragment is not None else 1.0),
+        ):
+            spin.blockSignals(True)
+            spin.setValue(value)
+            spin.blockSignals(False)
+            spin.setEnabled(has)
+        self.btn_reset_transform.setEnabled(has)
+
         self._sync_geometry_spins()
+
+    def _apply_transform_from_spins(self) -> None:
+        fragment = self._selected_fragment()
+        if fragment is None:
+            return
+        dx = self.spin_dx.value()
+        dy = self.spin_dy.value()
+        scale = self.spin_scale.value()
+        if (
+            abs(dx - fragment.offset_dx) < 0.01
+            and abs(dy - fragment.offset_dy) < 0.01
+            and abs(scale - fragment.scale) < 0.005
+        ):
+            return
+        self._push_history()
+        self.store.set_transform(self._selected_row(), dx, dy, scale)
+        self.statusBar().showMessage(
+            f"偏移 ({dx:+.1f}, {dy:+.1f}) pt，缩放 ×{scale:.2f}", 3000
+        )
+
+    def _reset_transform(self) -> None:
+        fragment = self._selected_fragment()
+        if fragment is None:
+            return
+        self._push_history()
+        self.store.reset_transform(self._selected_row())
+        self.statusBar().showMessage("已重置位置与缩放", 3000)
 
     def _move_fragment(self, delta: int) -> None:
         row = self._selected_row()
@@ -2028,6 +2097,9 @@ class MainWindow(QMainWindow):
                     cell=cell,
                     trim=entry.trim,
                     uid=uid,
+                    offset_dx=entry.offset_dx,
+                    offset_dy=entry.offset_dy,
+                    scale=entry.scale,
                 )
             )
         if dropped:
@@ -2138,8 +2210,13 @@ class MainWindow(QMainWindow):
         plan, conflicts = self._plan_and_conflicts()
         stats = export_pdf(plan, [d.source for d in self.documents], path)
         self._update_title()
+        overflow = overflow_count(plan)
         if conflicts:
             self.statusBar().showMessage("导出完成（个别片段被跳过，见版式面板提示）", 6000)
+        elif overflow:
+            self.statusBar().showMessage(
+                f"导出完成：{overflow} 个片段超出页面，已裁切到纸张内", 6000
+            )
         return stats
 
     def export_dialog(self) -> None:
@@ -2191,10 +2268,21 @@ class MainWindow(QMainWindow):
         if conflicts:
             self.statusBar().showMessage("部分目标格冲突，预览已按自动填充处理", 5000)
 
-        dialog = LayoutPreviewDialog(plan, [d.source for d in self.documents], self)
+        dialog = LayoutPreviewDialog(
+            plan,
+            [d.source for d in self.documents],
+            self,
+            store=self.store,
+            documents=self.documents,
+            host=self,
+        )
         result = dialog.exec()
         if result == QDialog.Accepted and dialog.approved:
             self.export_dialog()
+
+    def preview_push_undo(self) -> None:
+        """供拼版预览在拖动开始时压入撤销快照。"""
+        self._push_history()
 
     # ------------------------------------------------------------------ 关闭/工作区
 
@@ -2305,6 +2393,13 @@ class MainWindow(QMainWindow):
             f"工程：{project}　|　已打开 {len(self.documents)} 个文件 / {pages} 页；"
             f"{len(self.store)} 个片段 / {self.store.page_count} 个输出页；版式 {layout}"
         )
+        try:
+            plan, _conflicts = self._plan_and_conflicts()
+            overflow = overflow_count(plan)
+        except Exception:  # noqa: BLE001
+            overflow = 0
+        if overflow:
+            message += f" · 超出页面 {overflow} 个（导出时裁切）"
         if self.dirty and (self.documents or len(self.store)):
             message += " · 未保存"
         self.statusBar().showMessage(message)

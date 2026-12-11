@@ -11,8 +11,8 @@ import os
 from dataclasses import dataclass, field
 from datetime import datetime
 
-SCHEMA_VERSION = 2
-SUPPORTED_VERSIONS = {1, 2}
+SCHEMA_VERSION = 3
+SUPPORTED_VERSIONS = {1, 2, 3}
 EXTENSION = ".pdfcut"
 
 
@@ -34,6 +34,9 @@ class FragmentEntry:
     rotate: int = 0
     cell: tuple[int, int] | None = None
     trim: bool = False
+    offset_dx: float = 0.0
+    offset_dy: float = 0.0
+    scale: float = 1.0
 
 
 @dataclass
@@ -96,6 +99,9 @@ def build_project(
                 "rotate": fragment.rotate % 360,
                 "cell": list(fragment.cell) if fragment.cell is not None else None,
                 "trim": bool(fragment.trim),
+                "offset_dx": round(fragment.offset_dx, 4),
+                "offset_dy": round(fragment.offset_dy, 4),
+                "scale": round(fragment.scale, 4),
             }
         )
 
@@ -113,7 +119,7 @@ def build_project(
     return {
         "schemaVersion": SCHEMA_VERSION,
         "app": "pdfcut",
-        "appVersion": "1.7.0",
+        "appVersion": "1.9.0",
         "savedAt": datetime.now().isoformat(timespec="seconds"),
         "layout": {
             "paper": grid.paper_name,
@@ -241,6 +247,20 @@ def read_project(path: str) -> Project:
             else:
                 cell = (int(cell[0]), int(cell[1]))
         trim = bool(item.get("trim", False))
+        offset_dx = item.get("offset_dx", 0.0)
+        offset_dy = item.get("offset_dy", 0.0)
+        scale = item.get("scale", 1.0)
+        try:
+            offset_dx = float(offset_dx)
+            offset_dy = float(offset_dy)
+            scale = float(scale)
+        except (TypeError, ValueError):
+            project.warnings.append(f"{where}.offset/scale 不是数字，已重置")
+            offset_dx = offset_dy = 0.0
+            scale = 1.0
+        if not (0.2 <= scale <= 3.0):
+            project.warnings.append(f"{where}.scale={scale} 超出 0.2–3.0，已置 1.0")
+            scale = 1.0
         project.fragments.append(
             FragmentEntry(
                 source=source,
@@ -249,6 +269,9 @@ def read_project(path: str) -> Project:
                 rotate=rotate,
                 cell=cell,
                 trim=trim,
+                offset_dx=offset_dx,
+                offset_dy=offset_dy,
+                scale=scale,
             )
         )
 

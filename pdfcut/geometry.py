@@ -161,6 +161,48 @@ def grid_clips(page_w: float, page_h: float, rows: int, cols: int) -> list[tuple
     return clips
 
 
+def target_rect(
+    cell: tuple[float, float, float, float],
+    offset_dx: float = 0.0,
+    offset_dy: float = 0.0,
+    scale: float = 1.0,
+) -> tuple[float, float, float, float]:
+    """由单元格矩形 + 偏移 + 缩放得到片段目标矩形（pt，左上原点）。
+
+    先平移（相对单元格中心），再以中心为基准按 ``scale`` 缩放。
+    """
+    x0, y0, x1, y1 = cell
+    cx = (x0 + x1) / 2.0 + offset_dx
+    cy = (y0 + y1) / 2.0 + offset_dy
+    width = (x1 - x0) * scale
+    height = (y1 - y0) * scale
+    return (cx - width / 2.0, cy - height / 2.0, cx + width / 2.0, cy + height / 2.0)
+
+
+def clip_rect_to_visible(
+    clip: tuple[float, float, float, float],
+    target: tuple[float, float, float, float],
+    visible: tuple[float, float, float, float],
+) -> tuple[float, float, float, float]:
+    """target 被页面裁掉一部分时，按比例裁剪源 clip（保持内容对应关系）。"""
+    tw = target[2] - target[0]
+    th = target[3] - target[1]
+    if tw <= 1e-6 or th <= 1e-6:
+        return clip
+    fx0 = (visible[0] - target[0]) / tw
+    fx1 = (visible[2] - target[0]) / tw
+    fy0 = (visible[1] - target[1]) / th
+    fy1 = (visible[3] - target[1]) / th
+    cw = clip[2] - clip[0]
+    ch = clip[3] - clip[1]
+    return (
+        clip[0] + fx0 * cw,
+        clip[1] + fy0 * ch,
+        clip[0] + fx1 * cw,
+        clip[1] + fy1 * ch,
+    )
+
+
 def display_to_pdf_rect(
     rect: tuple[float, float, float, float], page_h: float
 ) -> tuple[float, float, float, float]:

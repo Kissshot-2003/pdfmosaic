@@ -44,6 +44,9 @@ class ClipFragment:
     cell: tuple[int, int] | None = None
     trim: bool = False
     uid: int = 0
+    offset_dx: float = 0.0      # 相对单元格中心的横向偏移（pt）
+    offset_dy: float = 0.0
+    scale: float = 1.0          # 片段缩放（0.2–3.0）
 
     @property
     def width(self) -> float:
@@ -57,7 +60,7 @@ class ClipFragment:
         return f"{self.width:.0f}×{self.height:.0f} pt"
 
     def describe(self) -> str:
-        """列表项第二行：尺寸 + 旋转 + 目标格 + 裁剪。"""
+        """列表项第二行：尺寸 + 旋转 + 目标格 + 裁剪 + 偏移/缩放。"""
         parts = [self.size_text()]
         if self.rotate % 360:
             parts.append(f"↻{self.rotate % 360}°")
@@ -65,6 +68,10 @@ class ClipFragment:
             parts.append(f"格({self.cell[0]},{self.cell[1]})")
         if self.trim:
             parts.append("裁剪留白")
+        if abs(self.offset_dx) > 0.01 or abs(self.offset_dy) > 0.01:
+            parts.append(f"偏移({self.offset_dx:+.0f},{self.offset_dy:+.0f})")
+        if abs(self.scale - 1.0) > 0.005:
+            parts.append(f"×{self.scale:.2f}")
         return " · ".join(parts)
 
     def with_rotate(self, degrees: int) -> "ClipFragment":
@@ -78,6 +85,12 @@ class ClipFragment:
 
     def with_trim(self, trim: bool) -> "ClipFragment":
         return replace(self, trim=bool(trim))
+
+    def with_offset(self, dx: float, dy: float) -> "ClipFragment":
+        return replace(self, offset_dx=float(dx), offset_dy=float(dy))
+
+    def with_scale(self, scale: float) -> "ClipFragment":
+        return replace(self, scale=min(3.0, max(0.2, float(scale))))
 
 
 @dataclass
@@ -406,6 +419,69 @@ class FragmentStore(QObject):
             return ok
         ok, _ = self.place(fragment.uid, page_index, cell[0], cell[1])
         return ok
+
+    def set_offset(self, index: int, dx: float, dy: float) -> None:
+        ordered = self.fragments
+        if not (0 <= index < len(ordered)):
+            return
+        fragment = ordered[index]
+        if abs(fragment.offset_dx - dx) < 1e-6 and abs(fragment.offset_dy - dy) < 1e-6:
+            return
+        self._set_fragment(fragment.with_offset(dx, dy))
+        self._commit()
+
+    def set_scale(self, index: int, scale: float) -> None:
+        ordered = self.fragments
+        if not (0 <= index < len(ordered)):
+            return
+        fragment = ordered[index]
+        clamped = min(3.0, max(0.2, float(scale)))
+        if abs(fragment.scale - clamped) < 1e-6:
+            return
+        self._set_fragment(fragment.with_scale(clamped))
+        self._commit()
+
+    def set_transform(
+        self, index: int, dx: float, dy: float, scale: float, notify: bool = True
+    ) -> None:
+        """一次提交偏移 + 缩放（属性面板/预览用）。
+
+        ``notify=False`` 时只更新数据不发 changed（拖动过程中避免整窗刷新），
+        结束时调用 :meth:`notify_changed` 统一刷新。
+        """
+        ordered = self.fragments
+        if not (0 <= index < len(ordered)):
+            return
+        fragment = ordered[index]
+        clamped = min(3.0, max(0.2, float(scale)))
+        if (
+            abs(fragment.offset_dx - dx) < 1e-6
+            and abs(fragment.offset_dy - dy) < 1e-6
+            and abs(fragment.scale - clamped) < 1e-6
+        ):
+            return
+        self._set_fragment(
+            fragment.with_offset(dx, dy).with_scale(clamped)
+        )
+        if notify:
+            self._commit()
+
+    def notify_changed(self) -> None:
+        self._commit()
+
+    def reset_transform(self, index: int) -> None:
+        ordered = self.fragments
+        if not (0 <= index < len(ordered)):
+            return
+        fragment = ordered[index]
+        if (
+            abs(fragment.offset_dx) < 1e-6
+            and abs(fragment.offset_dy) < 1e-6
+            and abs(fragment.scale - 1.0) < 1e-6
+        ):
+            return
+        self._set_fragment(fragment.with_offset(0.0, 0.0).with_scale(1.0))
+        self._commit()
 
     def move_fragment_to_page(
         self, index: int, page_index: int, row: int, col: int

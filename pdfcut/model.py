@@ -23,6 +23,9 @@ class FragmentSpec:
     rotate: int = 0
     scale: str = "fit"
     new_page: bool = False
+    offset_dx: float = 0.0          # 相对单元格中心的横向偏移（pt）
+    offset_dy: float = 0.0
+    user_scale: float = 1.0         # 片段缩放（0.2–3.0），与 fit/stretch 互不影响
 
     def label(self) -> str:
         page = self.page_index + 1
