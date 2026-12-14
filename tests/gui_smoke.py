@@ -74,6 +74,17 @@ def silence_dialogs() -> None:
     QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
 
 
+def out_of_grid(store):
+    """返回落在当前网格之外的格位（页号, 行, 列），用于 H1 越界检查。"""
+    rows, cols = store.grid
+    bad = []
+    for pno, page in enumerate(store.pages):
+        for (row, col) in page.cells:
+            if row >= rows or col >= cols:
+                bad.append((pno, row, col))
+    return bad
+
+
 def find_index(win, uid: int) -> int:
     for index, fragment in enumerate(win.store.fragments):
         if fragment.uid == uid:
@@ -1242,6 +1253,125 @@ def main() -> int:
         "画布位图为竖长（rot=90 归一化后 200x400）",
         f"{canvas_pixmap.width()}x{canvas_pixmap.height()}" if canvas_pixmap else "无位图",
     )
+    win._reset_workspace()
+    app.processEvents()
+
+    # 30) H1：版式纳入撤销/重做历史；恢复后无越界片段，导出不丢片段
+    win.load_files([os.path.join(SAMPLES, "sample.pdf")])
+    app.processEvents()
+    win.apply_layout("A4", 3, 3, 24, 8)
+    app.processEvents()
+    h1_page = win.documents[0].pages[0]
+    for i in range(9):
+        win.store.add(h1_page, (20 + i, 20 + i, 200 + i, 150 + i))
+    app.processEvents()
+    check(
+        win.store.grid == (3, 3) and len(win.store) == 9 and win.store.page_count == 1,
+        "H1 初始 3×3 / 9 片段 / 1 页",
+        f"grid={win.store.grid} frags={len(win.store)} pages={win.store.page_count}",
+    )
+
+    # 用户把 3×3 改成 2×2（rows/cols 两次改动合并为一个撤销步）
+    win.dirty = False
+    win.rows_spin.setValue(2)
+    app.processEvents()
+    win.cols_spin.setValue(2)
+    app.processEvents()
+    check(
+        win.store.grid == (2, 2) and len(win.store) == 9 and not out_of_grid(win.store),
+        "H1 改 2×2 后片段未丢失且无越界",
+        f"grid={win.store.grid} frags={len(win.store)} out={out_of_grid(win.store)}",
+    )
+    check(win.dirty, "H1 改版式置 dirty")
+    check(len(win._history) == 1, "H1 连续改 rows/cols 合并为一次历史", str(len(win._history)))
+
+    # 用例 A：撤销 → 版式回 3×3，9 片段都在网格内，导出 1 页
+    win.undo()
+    app.processEvents()
+    check(
+        win.store.grid == (3, 3)
+        and (win.rows_spin.value(), win.cols_spin.value()) == (3, 3),
+        "H1 撤销恢复 3×3 版式与控件",
+        f"grid={win.store.grid} spin=({win.rows_spin.value()},{win.cols_spin.value()})",
+    )
+    check(
+        len(win.store) == 9 and not out_of_grid(win.store),
+        "H1 撤销后 9 个片段全在网格内",
+        f"frags={len(win.store)} out={out_of_grid(win.store)}",
+    )
+    plan, conflicts = win._plan_and_conflicts()
+    check(
+        not conflicts and plan.page_count == 1 and plan.fragment_count == 9,
+        "H1 撤销后规划 1 页 / 9 片段 / 无冲突",
+        f"pages={plan.page_count} frags={plan.fragment_count} conflicts={conflicts}",
+    )
+    h1_undo_pdf = os.path.join(OUT, "gui-h1-undo.pdf")
+    stats = win.export_to(h1_undo_pdf)
+    check(stats["page_count"] == 1, "H1 撤销后导出 1 页", str(stats["page_count"]))
+    undo_doc = fitz.open(h1_undo_pdf)
+    try:
+        undo_pdf_pages = undo_doc.page_count
+    finally:
+        undo_doc.close()
+    check(undo_pdf_pages == 1, "H1 撤销后导出文件 1 页", str(undo_pdf_pages))
+
+    # 用例 B：重做 → 版式回 2×2，无越界；逐页格位核对
+    win.redo()
+    app.processEvents()
+    check(
+        win.store.grid == (2, 2) and win.cols_spin.value() == 2,
+        "H1 重做恢复 2×2 版式与控件",
+        f"grid={win.store.grid} spin=({win.rows_spin.value()},{win.cols_spin.value()})",
+    )
+    check(
+        len(win.store) == 9 and not out_of_grid(win.store),
+        "H1 重做后无越界片段",
+        f"frags={len(win.store)} out={out_of_grid(win.store)}",
+    )
+    plan, conflicts = win._plan_and_conflicts()
+    cells_total = sum(len(p.cells) for p in win.store.pages)
+    plan_frags = sum(len(p) for p in plan.pages)
+    check(
+        not conflicts and plan.page_count == 3 and plan.fragment_count == 9,
+        "H1 重做后规划 3 页 / 9 片段 / 无冲突",
+        f"pages={plan.page_count} frags={plan.fragment_count} conflicts={conflicts}",
+    )
+    check(
+        cells_total == len(win.store) == plan_frags == 9,
+        "H1 逐页格位数 == 片段数 == 计划片段数",
+        f"cells={cells_total} frags={len(win.store)} plan={plan_frags}",
+    )
+    h1_redo_pdf = os.path.join(OUT, "gui-h1-redo.pdf")
+    stats = win.export_to(h1_redo_pdf)
+    check(stats["page_count"] == 3, "H1 重做后导出 3 页", str(stats["page_count"]))
+
+    # 用例 C：只改纸张 A4→A3，片段不变也要 dirty，并在关闭前提示保存
+    win.dirty = False
+    index = win.paper_combo.findText("A3")
+    check(index >= 0, "纸张列表包含 A3")
+    win.paper_combo.setCurrentIndex(index)
+    app.processEvents()
+    check(
+        win.dirty and win.store.grid == (2, 2) and len(win.store) == 9,
+        "H1 只改纸张 A4→A3 置 dirty 且片段不变",
+        f"dirty={win.dirty} frags={len(win.store)}",
+    )
+    check(win.windowTitle().endswith("未保存 *"), "H1 标题显示未保存 *", win.windowTitle())
+    messages: list[str] = []
+    original_warning = QMessageBox.warning
+    QMessageBox.warning = staticmethod(
+        lambda *args, **kwargs: messages.append(args[2]) or QMessageBox.Discard
+    )
+    try:
+        allow_close = win._confirm_discard("退出")
+    finally:
+        QMessageBox.warning = original_warning
+    check(
+        allow_close and messages and "未保存" in messages[0],
+        "H1 dirty 时关闭前弹出保存提示",
+        messages[0] if messages else "未提示",
+    )
+    win.dirty = False
     win._reset_workspace()
     app.processEvents()
 

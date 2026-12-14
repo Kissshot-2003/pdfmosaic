@@ -64,7 +64,6 @@ from .state import (
     FragmentStore,
     OutputPage,
     PageRef,
-    StoreSnapshot,
 )
 from .thumbs import fragment_pixmap, page_pixmap
 
@@ -280,14 +279,17 @@ class MainWindow(QMainWindow):
 
         self._next_uid = 1
         self._owned_sources: list[SourceDoc] = []   # 打开过的文档（关闭工作区时统一释放）
-        self._history: list[tuple[tuple[DocumentItem, ...], StoreSnapshot, tuple]] = []
+        self._history: list[tuple] = []   # (documents, StoreSnapshot, pages_order, layout, kind)
+        self._redo: list[tuple] = []
         self._suppress_dirty = False
         self._default_trim = False
         self._templates = []
         self._page_thumb_cache: dict[tuple, QPixmap] = {}
         self._page_thumb_render_count = 0
 
+        self._layout: tuple[str, int, int, float, float] | None = None
         self._layout_grid: Grid | None = None
+        self._last_reflow_moved = 0
         self._page_thumb_cache: dict[tuple[int, int], QPixmap] = {}
         self._frag_thumb_cache: dict[tuple, QPixmap] = {}
 
@@ -329,6 +331,10 @@ class MainWindow(QMainWindow):
 
         self.act_undo = QAction("撤销", self)
         self.act_undo.setShortcut(QKeySequence.StandardKey.Undo)
+        self.act_redo = QAction("重做", self)
+        self.act_redo.setShortcuts(
+            [QKeySequence.StandardKey.Redo, QKeySequence("Ctrl+Shift+Z")]
+        )
         self.act_rotate = QAction("旋转片段 90°", self)
         self.act_rotate.setShortcut(QKeySequence("R"))
         self.act_delete_fragment = QAction("删除选中片段", self)
@@ -365,6 +371,7 @@ class MainWindow(QMainWindow):
 
         edit_menu = menubar.addMenu("编辑")
         edit_menu.addAction(self.act_undo)
+        edit_menu.addAction(self.act_redo)
         edit_menu.addSeparator()
         edit_menu.addAction(self.act_rotate)
         edit_menu.addAction(self.act_delete_fragment)
@@ -386,6 +393,7 @@ class MainWindow(QMainWindow):
         toolbar.addAction(self.act_export)
         toolbar.addSeparator()
         toolbar.addAction(self.act_undo)
+        toolbar.addAction(self.act_redo)
         toolbar.addAction(self.act_snap)
         self.addToolBar(toolbar)
 
@@ -684,6 +692,7 @@ class MainWindow(QMainWindow):
         self.act_export.triggered.connect(self.export_dialog)
         self.act_preview.triggered.connect(self.preview_layout)
         self.act_undo.triggered.connect(self.undo)
+        self.act_redo.triggered.connect(self.redo)
         self.act_rotate.triggered.connect(self.rotate_selected)
         self.act_delete_fragment.triggered.connect(self._remove_fragment)
 
@@ -731,9 +740,9 @@ class MainWindow(QMainWindow):
             self.gap_spin,
         ):
             if isinstance(widget, QComboBox):
-                widget.currentIndexChanged.connect(self._on_layout_changed)
+                widget.currentIndexChanged.connect(self._on_layout_edited)
             else:
-                widget.valueChanged.connect(self._on_layout_changed)
+                widget.valueChanged.connect(self._on_layout_edited)
 
         self.btn_preview.clicked.connect(self.preview_layout)
         self.btn_export.clicked.connect(self.export_dialog)
@@ -1666,21 +1675,62 @@ class MainWindow(QMainWindow):
             if doc is not None:
                 doc.pages = list(pages)
 
-    def _push_history(self) -> None:
-        self._history.append(
-            (tuple(self.documents), self.store.snapshot(), self._pages_order())
+    def _state_entry(self, kind: str = "other"):
+        """当前完整状态：文档、片段/页、源页序、版式（H1：版式随历史恢复）。
+
+        ``kind`` 只用于判断连续的版式调整能否合并为一个撤销步。
+        """
+        return (
+            tuple(self.documents),
+            self.store.snapshot(),
+            self._pages_order(),
+            self._layout,
+            kind,
         )
+
+    def _push_history(self, kind: str = "other") -> None:
+        self._history.append(self._state_entry(kind))
+        self._redo.clear()
         if len(self._history) > self.MAX_UNDO:
             self._history.pop(0)
 
+    def _push_layout_history(self) -> None:
+        """连续调整版式时只保留最早的一次（一次撤销回到最初的版式）。"""
+        if self._history and self._history[-1][4] == "layout":
+            self._redo.clear()
+            return
+        self._push_history("layout")
+
     def can_undo(self) -> bool:
         return bool(self._history)
+
+    def can_redo(self) -> bool:
+        return bool(self._redo)
 
     def undo(self) -> None:
         if not self._history:
             self.statusBar().showMessage("没有可撤销的操作", 3000)
             return
-        docs, snapshot, pages_order = self._history.pop()
+        self._redo.append(self._state_entry())
+        moved = self._restore_state(self._history.pop())
+        suffix = f"（{moved} 个越界片段已移到空位）" if moved else ""
+        self.statusBar().showMessage(f"已撤销上一步{suffix}", 4000)
+
+    def redo(self) -> None:
+        if not self._redo:
+            self.statusBar().showMessage("没有可重做的操作", 3000)
+            return
+        self._history.append(self._state_entry())
+        moved = self._restore_state(self._redo.pop())
+        suffix = f"（{moved} 个越界片段已移到空位）" if moved else ""
+        self.statusBar().showMessage(f"已重做上一步{suffix}", 4000)
+
+    def _restore_state(self, entry) -> int:
+        """恢复一次历史状态：先回滚文档/片段，再恢复版式并做越界一致性处理。
+
+        返回因版式恢复而被移动的越界片段数（0 表示没有越界）。
+        """
+        docs, snapshot, pages_order, layout, _kind = entry
         self.documents = list(docs)
         self._restore_pages_order(pages_order)
         self._suppress_dirty = True
@@ -1688,6 +1738,14 @@ class MainWindow(QMainWindow):
             self.store.restore(snapshot)
         finally:
             self._suppress_dirty = False
+
+        # 版式连同网格一起恢复；apply_layout 内部的 _on_layout_changed 会
+        # set_grid + reflow，把任何越界格移到空位/新页（H1：不静默丢弃）。
+        if layout is not None:
+            self.apply_layout(*layout)
+        else:  # 兼容没有版式字段的旧历史
+            self._last_reflow_moved = self.store.reflow()
+        moved = self._last_reflow_moved
         self.dirty = True
         self._rebuild_tree()
         self._restore_current_page()
@@ -1696,7 +1754,7 @@ class MainWindow(QMainWindow):
         self._update_actions()
         self._update_title()
         self._update_status()
-        self.statusBar().showMessage("已撤销上一步", 3000)
+        return moved
 
     def _restore_current_page(self) -> None:
         page = self.current_page
@@ -1711,11 +1769,32 @@ class MainWindow(QMainWindow):
 
     # ------------------------------------------------------------------ 版式
 
+    def _layout_state(self) -> tuple[str, int, int, float, float]:
+        """当前控件表示的版式：paper, rows, cols, margin, gap。"""
+        return (
+            self.paper_combo.currentText(),
+            int(self.rows_spin.value()),
+            int(self.cols_spin.value()),
+            float(self.margin_spin.value()),
+            float(self.gap_spin.value()),
+        )
+
+    def _on_layout_edited(self, *_args) -> None:
+        """用户改动版式控件：写入历史并置 dirty（H1 / M3），再应用网格。"""
+        if self._layout is not None and self._layout_state() != self._layout:
+            self._push_layout_history()
+            self.dirty = True
+        self._on_layout_changed()
+
     def _on_layout_changed(self, *_args) -> None:
+        self._layout = self._layout_state()
         self._layout_grid = self._current_grid()
+        self._last_reflow_moved = 0
         if self._layout_grid is not None:
             self.store.set_grid(self._layout_grid.rows, self._layout_grid.cols)
-            if self.store.reflow():
+            moved = self.store.reflow()
+            self._last_reflow_moved = moved
+            if moved:
                 self.statusBar().showMessage("网格变小：越界片段已移到空位或新页", 5000)
                 self._refresh_page_panel()
         self._sync_fragment_controls()
@@ -1821,7 +1900,11 @@ class MainWindow(QMainWindow):
         if data is None or not (0 <= data < len(self._templates)):
             return
         template = self._templates[data]
-        self.apply_layout(template.paper, template.rows, template.cols, template.margin, template.gap)
+        target = (template.paper, template.rows, template.cols, template.margin, template.gap)
+        if self._layout is not None and target != self._layout:
+            self._push_layout_history()
+            self.dirty = True
+        self.apply_layout(*target)
         self.act_snap.setChecked(template.snap)
         self._default_trim = template.trim
         self.statusBar().showMessage(
@@ -2141,6 +2224,7 @@ class MainWindow(QMainWindow):
         self.project_path = project.path
         self.dirty = False
         self._history.clear()
+        self._redo.clear()
         self._rebuild_tree()
         self._refresh_fragment_list(0 if fragments else -1)
         self._refresh_page_panel()
@@ -2302,6 +2386,7 @@ class MainWindow(QMainWindow):
     def _reset_workspace(self) -> None:
         """关闭所有源文档并清空片段/历史（不询问）。"""
         self._history.clear()
+        self._redo.clear()
         self.store.reset()
         close_sources(self._owned_sources)
         self._owned_sources.clear()
@@ -2346,6 +2431,7 @@ class MainWindow(QMainWindow):
         has_pages = bool(self.store.pages)
         can_export = has_pages and self._layout_grid is not None
         self.act_undo.setEnabled(self.can_undo())
+        self.act_redo.setEnabled(self.can_redo())
         self.act_export.setEnabled(can_export)
         self.act_preview.setEnabled(can_export)
         self.act_rotate.setEnabled(has_fragments)
