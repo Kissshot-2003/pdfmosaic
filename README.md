@@ -1,23 +1,48 @@
-# PDFMosaic —— PDF 块级切割重组工具（V2.2）
+# PDFMosaic
 
-把 PDF 页面切成若干矩形块，再按网格重新排到新的纸张上，导出新的 PDF。
-**全程矢量复制，不栅格化**：文字仍可提取/搜索，线条仍是矢量路径，图片保持原始对象。
+**PDF 块级切割重组工具**：把页面切成若干矩形块，再按网格重新排到新的纸张上。
+全程**矢量复制、不栅格化**：文字仍可提取/搜索，线条仍是矢量路径，图片保持原始对象。
 
-> **直接运行（Windows）**：双击 [`dist\PDFMosaic.exe`](dist/PDFMosaic.exe) 打开图形界面（单文件、无需安装）。
-> 第一次使用请看 **[用户指南](docs/USER-GUIDE.md)**；命令行示例：`PDFMosaic.exe batch a.pdf b.pdf --template a4-2x2 -o out`。
-> 从源码运行：`python -m pdfmosaic gui`。
+![PDFMosaic 主界面](docs/gui-main.png)
 
-- **V0（CLI）**：均分切割 / JSON 自定义矩形，批量处理，可脚本化；
-- **V1（GUI）**：PySide6 桌面界面，**框选任意矩形** + 固定网格排版，实时预览与导出；
-- **V1.5（GUI）**：工程文件（`.pdfcut`，V2.2 起改为 `.pdfmosaic`）、移除文档（可撤销）、片段旋转、手动目标格、拼版预览；
-- **V1.6（GUI）**：**片段可拖动/8 手柄缩放**、方向键微调、**吸附**、**旋转后裁剪留白**、缺文件重新定位；
-- **V1.7（GUI）**：**显式输出页**——复制页、插入空白页、删除/排序、片段换页、源页拖动排序；
-- **V1.8**：版式模板（内置 5 个）、GUI/CLI 批量切割、合并输出；
-- **V1.9**：**页内微调**——片段偏移/缩放、可编辑拼版预览（拖动/角缩放/吸附/双击重置）、越界裁剪；
-- **V2.0**：**打包为单文件 `PDFCut.exe`**（无控制台，支持子命令透传）、应用图标、用户指南。
-- **V2.1**：修复旋转页归一化丢内容（B1）；版式进入撤销/重做历史（H1）；超大页面渲染保护（H2）。
-- **V2.2**：更名 **PDFMosaic**（原 PDFCut）；工程扩展名 `.pdfmosaic`（旧 `.pdfcut` 可读、另存不覆盖），
-  版本 2.2.0；旧命令/旧工程过渡见 [`docs/MIGRATION.md`](docs/MIGRATION.md)。
+**下载**：从本仓库的 **Releases** 页面下载 `PDFMosaic.exe`（Windows x64 单文件，无需安装）。
+发布包同时提供 [`LICENSE`](LICENSE) 与 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)；
+也可从源码运行（见下方快速开始）。
+
+- **框选 + 网格排版**：任意矩形切割，2x2 / 3x3 等模板，实时预览与导出；
+- **矢量保真**：输出文字可搜索、线条仍是矢量、图片保留原始对象；
+- **工程与批量**：`.pdfmosaic` 工程、批量切割/合并、页内偏移/缩放、撤销/重做。
+
+## 快速开始（源码）
+
+```powershell
+python -m pip install -r requirements.txt
+python -m pdfmosaic gui      # 图形界面
+python -m pdfmosaic cut samples\sample.pdf --cut 2x2 --layout 2x2 -o out.pdf
+```
+
+- 平台：Windows 10/11 x64（Linux/macOS 源码同样可用）
+- Python：3.14（实测 3.14.8；最低 3.10）
+- 许可：**AGPL-3.0-or-later**（见 [§14](#14-许可与合规)）；已知限制见 [§11](#11-已知限制)
+
+## 目录
+
+- [1. 解决什么问题](#1-解决什么问题)
+- [2. 环境与安装](#2-环境与安装)
+- [3. 快速开始](#3-快速开始)
+- [4. 图形界面](#4-图形界面)
+- [5. 命令行参考](#5-命令行参考)
+- [6. JSON 布局文件](#6-json-布局文件)
+- [7. 内置模板](#7-内置模板)
+- [8. 坐标约定](#8-坐标约定重要)
+- [9. 目录结构](#9-目录结构)
+- [10. 验证](#10-验证)
+- [11. 已知限制](#11-已知限制)
+- [12. 下一步](#12-下一步)
+- [13. 打包为 Windows 程序](#13-打包为-windows-程序pdfmosaicexe)
+- [14. 许可与合规](#14-许可与合规)
+
+另见：[用户指南](docs/USER-GUIDE.md) · [迁移说明](docs/MIGRATION.md) · [变更记录](CHANGELOG.md) · [贡献指南](CONTRIBUTING.md) · [安全策略](SECURITY.md)
 
 ```
 输入：A 页 + B 页           框选/切割               按 2x2 网格重排到 A4
@@ -99,7 +124,7 @@ python -m pdfmosaic info out\sample-2x2-A4.pdf
 
 完整验证数据见 [`docs/VERIFY.md`](docs/VERIFY.md)。
 
-## 4. 图形界面（V1.9）
+## 4. 图形界面
 
 ```powershell
 python -m pdfmosaic gui                          # 空白启动
@@ -451,7 +476,7 @@ python -m pdfmosaic cut --json samples\layout-demo.json -o out\json-demo.pdf
 - **等比缩放**：`fit` 时按单元格与裁剪块的宽高比取较小缩放，居中；宽高比不同会在单元格内留下白边（可用 `stretch` 拉伸，代价是变形）。
 - **目标矩形**：`x0 = margin + col*(cell_w+gap)`，`cell_w = (paper_w - 2*margin - (cols-1)*gap) / cols`。
 
-## 8. 坐标约定（重要）
+## 8. 坐标约定
 
 - 对外（CLI 提示、JSON `clip`、`info`）一律用 **PyMuPDF 显示坐标**：左上原点、y 向下、单位 pt，且**已应用源页的 `/Rotate`**。
 - 这与 `page.get_text()` 返回的 bbox 完全一致，可以直接拿任何 PyMuPDF 脚本算出的矩形来用。
@@ -595,7 +620,7 @@ python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.p
 | 撤销含版式 | 纸张/网格/边距/间距随撤销栈恢复；连续调整合并为一步 | 已支持（H1） |
 | 重定位按 basename 自动匹配 | 同名不同内容的文件会被直接采用 | 需要确认时逐个定位 |
 
-## 12. 下一步（V2.2 / V3）
+## 12. 下一步
 
 V2.2 完成更名与工程格式过渡。下一步：
 
@@ -607,7 +632,7 @@ V2.2 完成更名与工程格式过渡。下一步：
 
 详细路线与风险清单见 [`docs/PLAN.md`](docs/PLAN.md) §10–§12、[`docs/V1-PLAN.md`](docs/V1-PLAN.md)。
 
-## 13. 打包为 Windows 程序（PDFMosaic.exe）
+## 13. 打包为 Windows 程序
 
 ```powershell
 python -m pip install "pyinstaller>=6.22"
