@@ -67,8 +67,8 @@ from .state import (
 )
 from .thumbs import fragment_pixmap, safe_render_page
 
-APP_VERSION = "2.0.0"
-WINDOW_TITLE = "pdfcut V2.0"
+APP_VERSION = "2.1.0"
+WINDOW_TITLE = "pdfcut V2.1"
 
 HINT_TEXT = "打开 PDF（Ctrl+O 或拖入窗口）后，在页面上拖动框选片段"
 

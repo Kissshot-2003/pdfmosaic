@@ -1,4 +1,4 @@
-# pdfcut —— PDF 块级切割重组工具（V2.0）
+# pdfcut —— PDF 块级切割重组工具（V2.1）
 
 把 PDF 页面切成若干矩形块，再按网格重新排到新的纸张上，导出新的 PDF。
 **全程矢量复制，不栅格化**：文字仍可提取/搜索，线条仍是矢量路径，图片保持原始对象。
@@ -15,6 +15,7 @@
 - **V1.8**：版式模板（内置 5 个）、GUI/CLI 批量切割、合并输出；
 - **V1.9**：**页内微调**——片段偏移/缩放、可编辑拼版预览（拖动/角缩放/吸附/双击重置）、越界裁剪；
 - **V2.0**：**打包为单文件 `PDFCut.exe`**（无控制台，支持子命令透传）、应用图标、用户指南。
+- **V2.1**：修复旋转页归一化丢内容（B1）；版式进入撤销/重做历史（H1）；超大页面渲染保护（H2）。
 
 ```
 输入：A 页 + B 页           框选/切割               按 2x2 网格重排到 A4
@@ -494,24 +495,31 @@ pdf-cut-layout/
 │  ├─ VERIFY-V1.8.md         V1.8 实测记录（模板/批量/缩略图缓存/插入线）
 │  ├─ VERIFY-V1.9.md         V1.9 实测记录（偏移/缩放/可编辑预览/越界裁剪）
 │  ├─ VERIFY-V2.0.md         V2.0 实测记录（打包/子命令/用户指南）
+│  ├─ VERIFY-V2.1.md         V2.1 实测记录（B1/H1/H2 + exe 重建）
+│  ├─ VERIFY-B1.md           B1 旋转页归一化修复记录
+│  ├─ VERIFY-H1.md           H1 版式撤销/重做修复记录
+│  ├─ VERIFY-H2.md           H2 超大页面渲染保护记录
 │  ├─ gui-main.png           V1.9 主窗口截图（偏移/缩放属性行）
 │  ├─ gui-pages.png          页面板截图（复制/空白/排序）
 │  ├─ gui-batch.png          批量处理对话框截图
 │  ├─ gui-preview.png        拼版预览对话框截图（旧只读版）
 │  ├─ gui-preview-edit.png   可编辑拼版预览截图
-│  └─ gui-v2.png             **PDFCut.exe 实际运行截图（V2.0）**
+│  ├─ gui-v2.png             **PDFCut.exe 实际运行截图（V2.0）**
+│  ├─ gui-v21.png            **PDFCut.exe 实际运行截图（V2.1）**
+│  └─ gui-v21-rot90.png      **exe 打开旋转页（rot=90）画布截图（B1 验证）**
 ├─ samples/                  测试 PDF 与 JSON 示例
 │  ├─ sample.pdf             2 页 A4：中文/矩形/线条/图片，四象限标记
 │  ├─ extra.pdf              1 页横向，用于多文件测试
 │  ├─ rotated.pdf            第 2 页 rotation=90，用于旋转归一化测试
+│  ├─ rotated-corners.pdf    4 页 rotation=0/90/180/270，四角文字（B1）
 │  ├─ locked.pdf             加密 PDF，用于错误路径
 │  ├─ logo.png               测试图片
 │  └─ layout-demo.json       JSON 布局示例
 ├─ tests/
 │  ├─ make_sample.py         生成测试 PDF
 │  ├─ verify.py              输出自检（页数/尺寸/文字/边界/未栅格化）
-│  ├─ smoke.py               24 个端到端用例（成功 + 错误 + batch/模板）
-│  └─ gui_smoke.py           159 项 GUI offscreen 冒烟（编辑/吸附/页面/模板/批量/页内微调）
+│  ├─ smoke.py               25 个端到端用例（成功 + 错误 + batch/模板）
+│  └─ gui_smoke.py           203 项 GUI offscreen 冒烟（编辑/吸附/页面/模板/批量/页内微调/撤销/超大页）
 ├─ dist/                     PDFCut.exe 构建产物（.gitignore 排除，需自行构建）
 └─ out/                      运行产物（可随时删除）
 ```
@@ -519,8 +527,8 @@ pdf-cut-layout/
 ## 10. 验证
 
 ```powershell
-python tests\smoke.py       # V0 CLI + batch/模板：24/24
-python tests\gui_smoke.py   # V2.0 GUI（offscreen）：159/159，输出 out/gui-smoke*.pdf / *.pdfcut
+python tests\smoke.py       # V0 CLI + batch/模板：25/25
+python tests\gui_smoke.py   # V2.1 GUI（offscreen）：203/203，输出 out/gui-smoke*.pdf / *.pdfcut
 python -m pdfcut cut samples\sample.pdf --cut 2x2 --layout 2x2 --paper A4 `
     -o out\sample-2x2-A4.pdf --dump-plan out\sample-2x2-A4.plan.json
 python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.plan.json
@@ -531,13 +539,14 @@ python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.p
 | 项 | 内容 |
 | --- | --- |
 | A | 输出页数 == 规划页数 |
-| B | 每页尺寸 ≈ 目标纸张（±0.5pt） |
-| C | 每页仍可提取文字（不是图片） |
-| D | 每个片段的文字内容完整出现在目标单元格内 |
-| E | 单元格间隙与页边距没有内容"成片"溢出（渲染像素检查） |
-| F | 页面中没有覆盖 >60% 的位图（证明没整页栅格化） |
+| B | 每页尺寸 ≈ 规划纸张（±0.5pt） |
+| C | 每页都有可提取文字 |
+| D | 片段文字 == 源 clip 文字（相似度 ≥ 0.95） |
+| E | 单元格间隙/页边距未被内容占据 |
+| F | 没有覆盖大半页的位图（未整页栅格化） |
+| G | 旋转页归一化后与源页逐像素一致（B1） |
 
-实测结果与截图见 [`docs/VERIFY.md`](docs/VERIFY.md)、[`docs/VERIFY-V1.md`](docs/VERIFY-V1.md)、[`docs/VERIFY-V1.5.md`](docs/VERIFY-V1.5.md)、[`docs/VERIFY-V1.6.md`](docs/VERIFY-V1.6.md)、[`docs/VERIFY-V1.7.md`](docs/VERIFY-V1.7.md)、[`docs/VERIFY-V1.8.md`](docs/VERIFY-V1.8.md)、[`docs/VERIFY-V1.9.md`](docs/VERIFY-V1.9.md)。
+实测结果与截图见 [`docs/VERIFY.md`](docs/VERIFY.md)、[`docs/VERIFY-V1.md`](docs/VERIFY-V1.md)、[`docs/VERIFY-V1.5.md`](docs/VERIFY-V1.5.md)、[`docs/VERIFY-V1.6.md`](docs/VERIFY-V1.6.md)、[`docs/VERIFY-V1.7.md`](docs/VERIFY-V1.7.md)、[`docs/VERIFY-V1.8.md`](docs/VERIFY-V1.8.md)、[`docs/VERIFY-V1.9.md`](docs/VERIFY-V1.9.md)、[`docs/VERIFY-V2.0.md`](docs/VERIFY-V2.0.md)、[`docs/VERIFY-V2.1.md`](docs/VERIFY-V2.1.md)。
 
 ## 11. 已知限制
 
@@ -571,9 +580,9 @@ python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.p
 | 撤销含版式 | 纸张/网格/边距/间距随撤销栈恢复；连续调整合并为一步 | 已支持（H1） |
 | 重定位按 basename 自动匹配 | 同名不同内容的文件会被直接采用 | 需要确认时逐个定位 |
 
-## 12. 下一步（V2.0 / V2）
+## 12. 下一步（V2.2 / V3）
 
-V1.9 已交付页内偏移/缩放与可编辑预览。下一步：
+V2.1 修复了旋转页、版式撤销与超大页渲染。下一步：
 
 1. **吸附参考线可视化**：拖动时显示对齐线；预览与画布统一；
 2. **自由版式**：脱离网格的任意矩形（保留网格作为吸附参考）；

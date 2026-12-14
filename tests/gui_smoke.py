@@ -218,7 +218,7 @@ def main() -> int:
     check(len(win.documents) == 2, "加载 2 个文件", f"实际 {len(win.documents)}")
     pages_total = sum(len(d.pages) for d in win.documents)
     check(pages_total == 3, "可用页数 3", f"实际 {pages_total}")
-    check(win.windowTitle().startswith("pdfcut V2.0"), "窗口标题", win.windowTitle())
+    check(win.windowTitle().startswith("pdfcut V2.1"), "窗口标题", win.windowTitle())
 
     # 2) 框选 3 个片段
     page = win.documents[0].pages[0]
@@ -595,7 +595,7 @@ def main() -> int:
     )
     check(layout_after == layout_before, "版式恢复", str(layout_after))
     check(
-        win.windowTitle().startswith("pdfcut V2.0 — 工程 gui-smoke.pdfcut"),
+        win.windowTitle().startswith("pdfcut V2.1 — 工程 gui-smoke.pdfcut"),
         "标题显示工程文件名",
         win.windowTitle(),
     )
