@@ -101,6 +101,10 @@ def open_source(path: str, rotation: str = "normalize", reporter: Reporter | Non
       - ``normalize``（默认）：把 rotation != 0 的页复制成 rotation=0 的等尺寸页
       - ``skip``：跳过旋转页并提示
       - ``raw``：不做归一化（排查用，可能错位）
+
+    归一化用 ``insert_pdf`` 整本复制后逐页 ``remove_rotation()``：内容按显示方向物理重排，
+    与源页 ``get_pixmap()`` 逐像素一致。**不能**用 ``show_pdf_page`` 做归一化 ——
+    源页 /Rotate 90/270 时它按未旋转坐标取矩形，只会复制出半页（B1）。
     """
     rep = reporter or Reporter()
     doc = _open_document(path)
@@ -108,6 +112,17 @@ def open_source(path: str, rotation: str = "normalize", reporter: Reporter | Non
 
     src = SourceDoc(path=path, doc=doc, work=work)
     src.work_index = [-1] * doc.page_count
+
+    if rotation != "raw":
+        try:
+            # 整本复制：work 页号与源页号一一对应（work_index[pno] = pno 成立），
+            # 比逐页 insert_pdf 快，也不会改变页序。
+            work.insert_pdf(doc)
+        except Exception as exc:  # noqa: BLE001
+            doc.close()
+            work.close()
+            raise PdfCutError(f"归一化复制失败：{path}（{exc}）") from exc
+
     for pno in range(doc.page_count):
         page = doc[pno]
         rect = page.rect
@@ -142,18 +157,21 @@ def open_source(path: str, rotation: str = "normalize", reporter: Reporter | Non
             src.work_index[pno] = pno
             continue
 
+        work_page = work[pno]
         try:
-            new_page = work.new_page(width=rect.width, height=rect.height)
-            new_page.show_pdf_page(new_page.rect, doc, pno)
-            src.work_index[pno] = new_page.number
-            if page.rotation % 360:
-                rep.note(
-                    f"{path} 第{pno + 1}页 rotation={page.rotation} → 归一化为 "
-                    f"{rect.width:.1f}x{rect.height:.1f}pt（rotation=0）"
-                )
+            if work_page.rotation % 360:
+                work_page.remove_rotation()
         except Exception as exc:  # noqa: BLE001
             src.unusable[pno] = f"归一化失败：{exc}"
             rep.warn(f"{path} 第{pno + 1}页归一化失败，已跳过：{exc}")
+            continue
+
+        src.work_index[pno] = pno
+        if page.rotation % 360:
+            rep.note(
+                f"{path} 第{pno + 1}页 rotation={page.rotation} → 归一化为 "
+                f"{work_page.rect.width:.1f}x{work_page.rect.height:.1f}pt（rotation=0）"
+            )
 
     if rotation != "raw" and src.usable_count == 0:
         doc.close()

@@ -101,7 +101,7 @@ def make_overflow_json(path: str) -> None:
 
 class Case:
     def __init__(self, name, args, expect, pages=None, stderr_has=None, stdout_has=None,
-                 verify_plan=None, out_file=None):
+                 verify_plan=None, out_file=None, text_required=None):
         self.name = name
         self.args = args
         self.expect = expect
@@ -110,6 +110,7 @@ class Case:
         self.stdout_has = stdout_has
         self.verify_plan = verify_plan
         self.out_file = out_file
+        self.text_required = text_required
 
 
 def cases() -> list[Case]:
@@ -136,6 +137,15 @@ def cases() -> list[Case]:
              "-o", o("smoke-rot"), "--dump-plan", p("smoke-rot")],
             expect=0, pages=2, verify_plan=p("smoke-rot"),
             stdout_has="归一化", out_file=o("smoke-rot"),
+        ),
+        Case(
+            "cut-rotated-corners-1x1",
+            ["-m", "pdfcut", "cut", "samples/rotated-corners.pdf", "--cut", "1x1",
+             "--layout", "1x1", "-o", o("smoke-rot-corners"), "--dump-plan",
+             p("smoke-rot-corners")],
+            expect=0, pages=4, verify_plan=p("smoke-rot-corners"),
+            text_required=["TOPLEFT", "TOPRIGHT", "BOTLEFT", "BOTRIGHT"],
+            out_file=o("smoke-rot-corners"),
         ),
         Case(
             "cut-rotated-skip",
@@ -298,6 +308,17 @@ def main() -> int:
                 problems.append(f"页数 {actual}，期望 {case.pages}")
         if case.out_file and case.expect == 0 and not os.path.isfile(case.out_file):
             problems.append(f"输出文件不存在：{case.out_file}")
+        if case.text_required and case.out_file and os.path.isfile(case.out_file):
+            doc = fitz.open(case.out_file)
+            try:
+                all_text = "".join(
+                    "".join(doc[i].get_text("text").split()) for i in range(doc.page_count)
+                )
+            finally:
+                doc.close()
+            missing = [t for t in case.text_required if t not in all_text]
+            if missing:
+                problems.append(f"输出缺少文字：{missing}")
         if case.verify_plan:
             v = run(["tests/verify.py", "--output", case.out_file, "--plan", case.verify_plan])
             if v.returncode != 0:

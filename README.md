@@ -442,7 +442,7 @@ python -m pdfcut cut --json samples\layout-demo.json -o out\json-demo.pdf
 
 - 对外（CLI 提示、JSON `clip`、`info`）一律用 **PyMuPDF 显示坐标**：左上原点、y 向下、单位 pt，且**已应用源页的 `/Rotate`**。
 - 这与 `page.get_text()` 返回的 bbox 完全一致，可以直接拿任何 PyMuPDF 脚本算出的矩形来用。
-- 内部流程：先给每个源文档建一份 **rotation=0 的归一化副本**（`show_pdf_page` 整页矢量复制），再在归一化副本上裁剪。因此 `clip` 永远作用于「用户看到的页面」。
+- 内部流程：先给每个源文档建一份 **rotation=0 的归一化副本**（`insert_pdf` 复制后逐页 `remove_rotation()`，旋转物理重排、与原页显示像素一致），再在归一化副本上裁剪。因此 `clip` 永远作用于「用户看到的页面」。
 - 需要 id 原生 PDF 坐标（左下原点）时用 `pdfcut.geometry.display_to_pdf_rect()` / `pdf_to_display_rect()` 换算。详见 [`docs/PLAN.md`](docs/PLAN.md) §4。
 
 ## 9. 目录结构

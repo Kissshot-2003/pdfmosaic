@@ -13,6 +13,7 @@
     D 每个片段的文字内容 == 源页 clip 内的文字（相似度 >= 0.95）
     E 单元格间隙与页边距没有被内容"成片"占据（每行/列暗像素 < 20%）
     F 页面中没有覆盖大半页的位图（证明没有整页栅格化）
+    G 旋转页归一化后的 work 页与源页 get_pixmap() 逐像素一致（B1，rot=0/90/180/270）
 """
 
 from __future__ import annotations
@@ -62,6 +63,60 @@ FAIL = "FAIL"
 
 def norm_text(text: str) -> str:
     return "".join(text.split())
+
+
+def pixmap_diff(a: fitz.Pixmap, b: fitz.Pixmap) -> int:
+    """逐字节比较两张 pixmap，返回不同字节数；尺寸/通道数不同返回 -1。
+
+    B1 回归的判据：归一化 work 页与源页 ``get_pixmap()`` 必须完全一致（diff == 0）。
+    """
+    if (a.width, a.height, a.n, a.stride) != (b.width, b.height, b.n, b.stride):
+        return -1
+    return sum(1 for x, y in zip(a.samples, b.samples) if x != y)
+
+
+def check_rotation_normalize(record) -> None:
+    """G：旋转页归一化后 work 页必须与源页显示像素逐一致。
+
+    覆盖 ``samples/rotated.pdf``（第 2 页 rot=90）与自造的
+    ``samples/rotated-corners.pdf``（rot=0/90/180/270，四角文字 + 红框）。
+    """
+    targets = [
+        (os.path.join(ROOT, "samples", "rotated.pdf"), [0, 1]),
+        (os.path.join(ROOT, "samples", "rotated-corners.pdf"), [0, 1, 2, 3]),
+    ]
+    for path, pages in targets:
+        if not os.path.isfile(path):
+            record(False, "G 归一化像素", f"缺少样例 {path}（先运行 tests/make_sample.py）")
+            continue
+        label = os.path.basename(path)
+        src = fitz.open(path)
+        source = open_source(path, rotation="normalize", reporter=Reporter(quiet=True))
+        try:
+            for pno in pages:
+                rot = src[pno].rotation
+                name = f"G 归一化像素 {label} p{pno + 1}（rot={rot}）"
+                wp = source.work_page_no(pno)
+                if wp < 0:
+                    record(False, name, "work 页不可用")
+                    continue
+                work_page = source.work[wp]
+                ref = src[pno].get_pixmap()
+                got = work_page.get_pixmap()
+                diff = pixmap_diff(ref, got)
+                src_words = Counter(src[pno].get_text().split())
+                work_words = Counter(work_page.get_text().split())
+                same_text = src_words == work_words
+                record(
+                    diff == 0 and same_text,
+                    name,
+                    f"像素差 {diff} 字节 / {ref.width}x{ref.height}，"
+                    f"文字{'一致' if same_text else '不一致'}"
+                    f"（源 {sum(src_words.values())} 词 / work {sum(work_words.values())} 词）",
+                )
+        finally:
+            close_sources([source])
+            src.close()
 
 
 def whiteness_removed() -> None:  # placeholder
@@ -157,6 +212,9 @@ def main() -> int:
             failures.append(f"{name}: {detail}")
 
     try:
+        # G 旋转归一化像素一致性（B1）
+        check_rotation_normalize(record)
+
         for path in plan["sources"]:
             sources.append(open_source(path, rotation="normalize", reporter=reporter))
 

@@ -5,6 +5,7 @@
   samples/sample.pdf   2 页 A4，中文 + 红框 + 线条 + 图片，四象限有标记
   samples/extra.pdf    1 页 A4 横向，用于多文件输入测试
   samples/rotated.pdf  2 页，第 2 页 rotation=90，用于旋转归一化测试
+  samples/rotated-corners.pdf  4 页，rotation=0/90/180/270，四角文字（B1 像素一致性）
   samples/logo.png     测试图片
 """
 
@@ -132,13 +133,36 @@ def build_rotated(path: str) -> None:
     doc.close()
 
 
+def build_rotated_corners(path: str) -> None:
+    """4 页 400x200，四角文字 + 红框，rotation = 0/90/180/270。
+
+    B1 回归用例：归一化后的 work 页必须与源页 ``get_pixmap()`` 逐像素一致。
+    """
+    doc = fitz.open()
+    corners = (
+        ((20, 40), "TOPLEFT"),
+        ((240, 40), "TOPRIGHT"),
+        ((20, 180), "BOTLEFT"),
+        ((240, 180), "BOTRIGHT"),
+    )
+    for rot in (0, 90, 180, 270):
+        page = doc.new_page(width=400, height=200)
+        for (x, y), label in corners:
+            page.insert_text((x, y), label, fontname="helv", fontsize=28)
+        page.draw_rect(fitz.Rect(300, 100, 380, 190), color=(0.9, 0.1, 0.1), width=3)
+        page.set_rotation(rot)
+    doc.save(path, garbage=4, deflate=True)
+    doc.close()
+
+
 def main() -> None:
     os.makedirs(SAMPLES, exist_ok=True)
     make_logo(os.path.join(SAMPLES, "logo.png"))
     build_sample(os.path.join(SAMPLES, "sample.pdf"))
     build_extra(os.path.join(SAMPLES, "extra.pdf"))
     build_rotated(os.path.join(SAMPLES, "rotated.pdf"))
-    for name in ("sample.pdf", "extra.pdf", "rotated.pdf"):
+    build_rotated_corners(os.path.join(SAMPLES, "rotated-corners.pdf"))
+    for name in ("sample.pdf", "extra.pdf", "rotated.pdf", "rotated-corners.pdf"):
         path = os.path.join(SAMPLES, name)
         doc = fitz.open(path)
         print(f"{name}: {doc.page_count} 页, 首页 {doc[0].rect.width:.1f}x{doc[0].rect.height:.1f}pt")

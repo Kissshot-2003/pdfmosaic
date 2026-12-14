@@ -52,6 +52,7 @@ from PySide6.QtWidgets import QMessageBox  # noqa: E402
 
 from pdfcut.gui.app import create_window  # noqa: E402
 from pdfcut.gui.layout_preview import LayoutPreviewDialog  # noqa: E402
+from pdfcut.gui.thumbs import page_pixmap  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "out")
@@ -1197,6 +1198,52 @@ def main() -> int:
         ),
         "schema 2 旧工程默认 offset=0 / scale=1",
     )
+
+    # 29) B1：旋转页归一化后 work 页 / 缩略图 / 画布内容完整
+    win._reset_workspace()
+    app.processEvents()
+    win.load_files([os.path.join(SAMPLES, "rotated-corners.pdf")])
+    app.processEvents()
+    corners_doc = win.documents[0]
+    check(len(corners_doc.pages) == 4, "四角旋转样例 4 页", str(len(corners_doc.pages)))
+    source = corners_doc.source
+    expected_words = {"TOPLEFT", "TOPRIGHT", "BOTLEFT", "BOTRIGHT"}
+    for index, rot in enumerate((0, 90, 180, 270)):
+        page = corners_doc.pages[index]
+        work_page = source.work[page.work_page_no]
+        words = set(work_page.get_text().split())
+        check(
+            expected_words <= words,
+            f"rot={rot} work 页四条文字完整",
+            f"缺 {sorted(expected_words - words)}" if words else "无文字",
+        )
+        thumb = page_pixmap(source, page, dpi=72)
+        check(
+            thumb.width() > 0
+            and thumb.height() > 0
+            and (thumb.height() > thumb.width()) == (rot in (90, 270)),
+            f"rot={rot} 缩略图尺寸按显示方向",
+            f"{thumb.width()}x{thumb.height()}",
+        )
+    # 画布显示 rot=90 页时，位图是归一化后的竖长页（200x400）
+    win.select_page(corners_doc.pages[1])
+    app.processEvents()
+    item = win.canvas._page_item
+    canvas_pixmap = item.pixmap() if item is not None else None
+    check(
+        win.canvas.page is not None
+        and win.canvas.page.work_page_no == corners_doc.pages[1].work_page_no,
+        "画布切到 rot=90 页的 work 页",
+    )
+    check(
+        canvas_pixmap is not None
+        and not canvas_pixmap.isNull()
+        and canvas_pixmap.height() > canvas_pixmap.width(),
+        "画布位图为竖长（rot=90 归一化后 200x400）",
+        f"{canvas_pixmap.width()}x{canvas_pixmap.height()}" if canvas_pixmap else "无位图",
+    )
+    win._reset_workspace()
+    app.processEvents()
 
     win.dirty = False
     win.close()
