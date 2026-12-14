@@ -4,7 +4,8 @@
     python tests/smoke.py            # 全部用例
     python tests/smoke.py -k json    # 只跑名字含 json 的用例
 
-前置：python tests/make_sample.py（本脚本会自动调用生成样例）
+前置：无需手动准备；脚本会运行 tests/make_sample.py --out out/test-samples 生成临时样例。
+samples/ 只作为只读输入（layout-demo.json），测试不会写入受版本控制的 samples/。
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import fitz
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "out")
-SAMPLES = os.path.join(ROOT, "samples")
+TEST_SAMPLES = os.path.join(OUT, "test-samples")
 
 
 def setup_console() -> None:
@@ -92,7 +93,7 @@ def make_overflow_json(path: str) -> None:
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(
             '{\n  "paper": "A4",\n  "rows": 1,\n  "columns": 1,\n'
-            '  "sources": ["samples/sample.pdf"],\n'
+            '  "sources": ["out/test-samples/sample.pdf"],\n'
             '  "fragments": [\n'
             '    {"source": 0, "page": 1, "clip": [-50, -50, 400, 300]}\n'
             "  ]\n}\n"
@@ -119,28 +120,28 @@ def cases() -> list[Case]:
     return [
         Case(
             "cut-2x2-layout-2x2",
-            ["-m", "pdfmosaic", "cut", "samples/sample.pdf", "--cut", "2x2", "--layout", "2x2",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/sample.pdf", "--cut", "2x2", "--layout", "2x2",
              "--paper", "A4", "--margin", "24", "--gap", "8", "-o", o("smoke-2x2"),
              "--dump-plan", p("smoke-2x2"), "--preview", o("smoke-2x2-p1", "png")],
             expect=0, pages=2, verify_plan=p("smoke-2x2"), out_file=o("smoke-2x2"),
         ),
         Case(
             "cut-multi-3x2",
-            ["-m", "pdfmosaic", "cut", "samples/sample.pdf", "samples/extra.pdf", "--cut", "2x2",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/sample.pdf", "out/test-samples/extra.pdf", "--cut", "2x2",
              "--layout", "3x2", "--paper", "A4", "--margin", "10mm", "--gap", "5mm",
              "-o", o("smoke-multi"), "--dump-plan", p("smoke-multi")],
             expect=0, pages=2, verify_plan=p("smoke-multi"), out_file=o("smoke-multi"),
         ),
         Case(
             "cut-rotated-normalized",
-            ["-m", "pdfmosaic", "cut", "samples/rotated.pdf", "--cut", "1x2", "--layout", "1x2",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/rotated.pdf", "--cut", "1x2", "--layout", "1x2",
              "-o", o("smoke-rot"), "--dump-plan", p("smoke-rot")],
             expect=0, pages=2, verify_plan=p("smoke-rot"),
             stdout_has="归一化", out_file=o("smoke-rot"),
         ),
         Case(
             "cut-rotated-corners-1x1",
-            ["-m", "pdfmosaic", "cut", "samples/rotated-corners.pdf", "--cut", "1x1",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/rotated-corners.pdf", "--cut", "1x1",
              "--layout", "1x1", "-o", o("smoke-rot-corners"), "--dump-plan",
              p("smoke-rot-corners")],
             expect=0, pages=4, verify_plan=p("smoke-rot-corners"),
@@ -149,7 +150,7 @@ def cases() -> list[Case]:
         ),
         Case(
             "cut-rotated-skip",
-            ["-m", "pdfmosaic", "cut", "samples/rotated.pdf", "--cut", "1x2", "--layout", "1x2",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/rotated.pdf", "--cut", "1x2", "--layout", "1x2",
              "--skip-rotated", "-o", o("smoke-rot-skip"), "--dump-plan", p("smoke-rot-skip")],
             expect=0, pages=1, verify_plan=p("smoke-rot-skip"),
             stderr_has="已跳过", out_file=o("smoke-rot-skip"),
@@ -162,52 +163,52 @@ def cases() -> list[Case]:
         ),
         Case(
             "cut-1x1",
-            ["-m", "pdfmosaic", "cut", "samples/sample.pdf", "--cut", "1x1", "--layout", "1x1",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/sample.pdf", "--cut", "1x1", "--layout", "1x1",
              "-o", o("smoke-1x1")],
             expect=0, pages=2, out_file=o("smoke-1x1"),
         ),
         Case(
             "dry-run",
-            ["-m", "pdfmosaic", "cut", "samples/sample.pdf", "--cut", "2x2", "--dry-run",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/sample.pdf", "--cut", "2x2", "--dry-run",
              "-o", o("smoke-dryrun")],
             expect=0, stdout_has="--dry-run：未写出 PDF", out_file=None,
         ),
         Case(
             "error-missing-cut",
-            ["-m", "pdfmosaic", "cut", "samples/sample.pdf", "-o", o("smoke-bad1")],
+            ["-m", "pdfmosaic", "cut", "out/test-samples/sample.pdf", "-o", o("smoke-bad1")],
             expect=2, stderr_has="--cut",
         ),
         Case(
             "error-unknown-paper",
-            ["-m", "pdfmosaic", "cut", "samples/sample.pdf", "--cut", "2x2", "--paper", "A9",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/sample.pdf", "--cut", "2x2", "--paper", "A9",
              "-o", o("smoke-bad2")],
             expect=2, stderr_has="未知纸张",
         ),
         Case(
             "error-margin-too-big",
-            ["-m", "pdfmosaic", "cut", "samples/sample.pdf", "--cut", "2x2", "--margin", "400",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/sample.pdf", "--cut", "2x2", "--margin", "400",
              "-o", o("smoke-bad3")],
             expect=2, stderr_has="边距过大",
         ),
         Case(
             "error-grid-too-dense",
-            ["-m", "pdfmosaic", "cut", "samples/sample.pdf", "--cut", "2x2", "--layout", "1x10",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/sample.pdf", "--cut", "2x2", "--layout", "1x10",
              "--paper", "A5", "--margin", "20", "--gap", "45", "-o", o("smoke-bad4")],
             expect=2, stderr_has="单元格太小",
         ),
         Case(
             "error-zero-rows",
-            ["-m", "pdfmosaic", "cut", "samples/sample.pdf", "--cut", "0x2", "-o", o("smoke-bad5")],
+            ["-m", "pdfmosaic", "cut", "out/test-samples/sample.pdf", "--cut", "0x2", "-o", o("smoke-bad5")],
             expect=2, stderr_has="必须 >= 1",
         ),
         Case(
             "error-missing-file",
-            ["-m", "pdfmosaic", "cut", "samples/nope.pdf", "--cut", "2x2", "-o", o("smoke-bad6")],
+            ["-m", "pdfmosaic", "cut", "out/test-samples/nope.pdf", "--cut", "2x2", "-o", o("smoke-bad6")],
             expect=1, stderr_has="文件不存在",
         ),
         Case(
             "error-locked-pdf",
-            ["-m", "pdfmosaic", "cut", "samples/locked.pdf", "--cut", "2x2", "-o", o("smoke-bad7")],
+            ["-m", "pdfmosaic", "cut", "out/test-samples/locked.pdf", "--cut", "2x2", "-o", o("smoke-bad7")],
             expect=1, stderr_has="需要密码",
         ),
         Case(
@@ -222,7 +223,7 @@ def cases() -> list[Case]:
         ),
         Case(
             "error-preview-page-range",
-            ["-m", "pdfmosaic", "preview", "samples/sample.pdf", "-o", o("smoke-bad9", "png"),
+            ["-m", "pdfmosaic", "preview", "out/test-samples/sample.pdf", "-o", o("smoke-bad9", "png"),
              "--pages", "9"],
             expect=2, stderr_has="--pages",
         ),
@@ -233,22 +234,22 @@ def cases() -> list[Case]:
         ),
         Case(
             "batch-3files",
-            ["-m", "pdfmosaic", "batch", "samples/sample.pdf", "samples/extra.pdf",
-             "samples/rotated.pdf", "--template", "a4-2x2",
+            ["-m", "pdfmosaic", "batch", "out/test-samples/sample.pdf", "out/test-samples/extra.pdf",
+             "out/test-samples/rotated.pdf", "--template", "a4-2x2",
              "-o", "out/smoke-batch"],
             expect=0, stdout_has="成功 3",
             out_file="out/smoke-batch/sample-cut.pdf", pages=2,
         ),
         Case(
             "batch-merge",
-            ["-m", "pdfmosaic", "batch", "samples/sample.pdf", "samples/extra.pdf",
+            ["-m", "pdfmosaic", "batch", "out/test-samples/sample.pdf", "out/test-samples/extra.pdf",
              "--template", "a4-2x2", "--merge", "-o", "out/smoke-batch-merge"],
             expect=0, stdout_has="合并输出",
             out_file="out/smoke-batch-merge/merged-cut.pdf", pages=3,
         ),
         Case(
             "batch-partial-failure",
-            ["-m", "pdfmosaic", "batch", "samples/sample.pdf", "samples/locked.pdf",
+            ["-m", "pdfmosaic", "batch", "out/test-samples/sample.pdf", "out/test-samples/locked.pdf",
              "out/does-not-exist.pdf", "--template", "a4-2x2",
              "-o", "out/smoke-batch-partial"],
             expect=0, stdout_has="失败 2",
@@ -256,19 +257,19 @@ def cases() -> list[Case]:
         ),
         Case(
             "cut-template",
-            ["-m", "pdfmosaic", "cut", "samples/sample.pdf", "--template", "a4-2x2",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/sample.pdf", "--template", "a4-2x2",
              "-o", "out/smoke-cut-tpl.pdf"],
             expect=0, out_file="out/smoke-cut-tpl.pdf", pages=2,
         ),
         Case(
             "cut-template-override",
-            ["-m", "pdfmosaic", "cut", "samples/sample.pdf", "--template", "a4-3x3",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/sample.pdf", "--template", "a4-3x3",
              "--cut", "2x2", "--layout", "3x3", "-o", "out/smoke-cut-tpl2.pdf"],
             expect=0, out_file="out/smoke-cut-tpl2.pdf", pages=1,
         ),
         Case(
             "error-template-missing",
-            ["-m", "pdfmosaic", "cut", "samples/sample.pdf", "--template", "no-such-template",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/sample.pdf", "--template", "no-such-template",
              "-o", "out/smoke-badtpl.pdf"],
             expect=2, stderr_has="找不到模板",
         ),
@@ -283,8 +284,13 @@ def main() -> int:
     os.makedirs(OUT, exist_ok=True)
     for stale in ("out/smoke-batch", "out/smoke-batch-merge", "out/smoke-batch-partial"):
         shutil.rmtree(os.path.join(ROOT, stale), ignore_errors=True)
-    subprocess.run([sys.executable, "tests/make_sample.py"], cwd=ROOT, check=True, env=ENV)
-    make_locked_pdf(os.path.join(SAMPLES, "locked.pdf"))
+    subprocess.run(
+        [sys.executable, "tests/make_sample.py", "--out", "out/test-samples"],
+        cwd=ROOT,
+        check=True,
+        env=ENV,
+    )
+    make_locked_pdf(os.path.join(TEST_SAMPLES, "locked.pdf"))
     make_bad_json(os.path.join(OUT, "bad.json"))
     make_overflow_json(os.path.join(OUT, "overflow.json"))
 

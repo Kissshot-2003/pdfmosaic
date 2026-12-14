@@ -1,22 +1,30 @@
 """生成测试用 PDF（含中文、矩形/线条、图片；另含旋转页样例）。
 
-用法： python tests/make_sample.py
-产物：
-  samples/sample.pdf   2 页 A4，中文 + 红框 + 线条 + 图片，四象限有标记
-  samples/extra.pdf    1 页 A4 横向，用于多文件输入测试
-  samples/rotated.pdf  2 页，第 2 页 rotation=90，用于旋转归一化测试
-  samples/rotated-corners.pdf  4 页，rotation=0/90/180/270，四角文字（B1 像素一致性）
-  samples/logo.png     测试图片
+用法：
+    python tests/make_sample.py                 # 默认写 out/test-samples/
+    python tests/make_sample.py --out <目录>     # 显式指定输出目录
+
+samples/ 下已提交的 PDF 是**只读输入**，本脚本默认不会覆盖它们；
+需要重建 samples/ 时显式传 `--out samples`。
+
+产物（默认 out/test-samples/）：
+  sample.pdf   2 页 A4，中文 + 红框 + 线条 + 图片，四象限有标记
+  extra.pdf    1 页 A4 横向，用于多文件输入测试
+  rotated.pdf  2 页，第 2 页 rotation=90，用于旋转归一化测试
+  rotated-corners.pdf  4 页，rotation=0/90/180/270，四角文字（B1 像素一致性）
+  logo.png     测试图片
 """
 
 from __future__ import annotations
 
+import argparse
 import os
 
 import fitz
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SAMPLES = os.path.join(ROOT, "samples")
+DEFAULT_OUT = os.path.join(ROOT, "out", "test-samples")
 
 A4 = (595.28, 841.89)
 CJK = "china-s"  # PyMuPDF 内置简体中文字体
@@ -38,7 +46,9 @@ def make_logo(path: str) -> None:
     pix.save(path)
 
 
-def draw_page(page: fitz.Page, idx: int, page_w: float, page_h: float, total: int) -> None:
+def draw_page(
+    page: fitz.Page, idx: int, page_w: float, page_h: float, total: int, logo: str
+) -> None:
     """在页面上画：中文标题、四象限标记、边框、红框、线条、图片。"""
     quad_w, quad_h = page_w / 2, page_h / 2
     marks = [
@@ -81,7 +91,6 @@ def draw_page(page: fitz.Page, idx: int, page_w: float, page_h: float, total: in
         page.draw_line((40, y), (quad_w - 40, y), color=(0.3, 0.6, 0.3), width=1)
 
     # 右下象限：图片
-    logo = os.path.join(SAMPLES, "logo.png")
     page.insert_image(
         fitz.Rect(quad_w + 60, quad_h + 120, quad_w + 240, quad_h + 240), filename=logo
     )
@@ -93,11 +102,11 @@ def draw_page(page: fitz.Page, idx: int, page_w: float, page_h: float, total: in
     )
 
 
-def build_sample(path: str) -> None:
+def build_sample(path: str, logo: str) -> None:
     doc = fitz.open()
     for i in range(2):
         page = doc.new_page(width=A4[0], height=A4[1])
-        draw_page(page, i + 1, A4[0], A4[1], 2)
+        draw_page(page, i + 1, A4[0], A4[1], 2, logo)
     doc.save(path, garbage=4, deflate=True)
     doc.close()
 
@@ -155,18 +164,31 @@ def build_rotated_corners(path: str) -> None:
     doc.close()
 
 
-def main() -> None:
-    os.makedirs(SAMPLES, exist_ok=True)
-    make_logo(os.path.join(SAMPLES, "logo.png"))
-    build_sample(os.path.join(SAMPLES, "sample.pdf"))
-    build_extra(os.path.join(SAMPLES, "extra.pdf"))
-    build_rotated(os.path.join(SAMPLES, "rotated.pdf"))
-    build_rotated_corners(os.path.join(SAMPLES, "rotated-corners.pdf"))
+def main(argv: list[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(description="生成测试用 PDF（默认 out/test-samples）")
+    ap.add_argument(
+        "--out",
+        default=DEFAULT_OUT,
+        help="输出目录（默认 out/test-samples；重建 samples 请显式传 --out samples）",
+    )
+    args = ap.parse_args(argv)
+    target = os.path.abspath(args.out)
+    os.makedirs(target, exist_ok=True)
+    logo = os.path.join(target, "logo.png")
+    make_logo(logo)
+    build_sample(os.path.join(target, "sample.pdf"), logo)
+    build_extra(os.path.join(target, "extra.pdf"))
+    build_rotated(os.path.join(target, "rotated.pdf"))
+    build_rotated_corners(os.path.join(target, "rotated-corners.pdf"))
     for name in ("sample.pdf", "extra.pdf", "rotated.pdf", "rotated-corners.pdf"):
-        path = os.path.join(SAMPLES, name)
+        path = os.path.join(target, name)
         doc = fitz.open(path)
-        print(f"{name}: {doc.page_count} 页, 首页 {doc[0].rect.width:.1f}x{doc[0].rect.height:.1f}pt")
+        print(
+            f"{name}: {doc.page_count} 页, "
+            f"首页 {doc[0].rect.width:.1f}x{doc[0].rect.height:.1f}pt"
+        )
         doc.close()
+    print(f"输出目录：{target}")
 
 
 if __name__ == "__main__":

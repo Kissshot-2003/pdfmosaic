@@ -90,11 +90,11 @@ python -m pdfmosaic info out\sample-2x2-A4.pdf
 输入：1 个文件，共 2 页
 布局：A4 595.28x841.89pt, margin 24pt, gap 8pt, grid 2x2, cell 269.64x392.94pt
 规划：切割 2x2，8 个片段 / 每页 4 格 → 2 页
-输出：D:\通用项目\pdf-cut-layout\out\sample-2x2-A4.pdf（11767 字节，2 页）
+输出：D:\通用项目\pdfmosaic\out\sample-2x2-A4.pdf（11767 字节，2 页）
   第1页 595.28x841.89pt 文字 167 字符 / 图片 1 / 矢量 36
   第2页 595.28x841.89pt 文字 167 字符 / 图片 1 / 矢量 36
 合计：8 个片段 → 2 页（每页 4 格，期望 2 页）
-预览图：D:\通用项目\pdf-cut-layout\out\preview-2x2-A4-p1.png
+预览图：D:\通用项目\pdfmosaic\out\preview-2x2-A4-p1.png
 ```
 
 完整验证数据见 [`docs/VERIFY.md`](docs/VERIFY.md)。
@@ -461,7 +461,7 @@ python -m pdfmosaic cut --json samples\layout-demo.json -o out\json-demo.pdf
 ## 9. 目录结构
 
 ```
-pdf-cut-layout/               目录名可改，移动后无需改代码（见 docs/RENAME-CHECKLIST.md）
+pdfmosaic/               项目根（2026-12 由 pdf-cut-layout 改名，见 docs/RENAME-CHECKLIST.md）
 ├─ README.md                 本文
 ├─ LICENSE                   **AGPL-3.0 全文（项目许可）**
 ├─ THIRD-PARTY-NOTICES.md    **第三方组件与许可声明**
