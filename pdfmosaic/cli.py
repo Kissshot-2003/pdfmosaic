@@ -504,16 +504,38 @@ def cmd_gui(args: argparse.Namespace) -> int:
     return run(args.inputs)
 
 
+def _stdout_handle_ok() -> bool:
+    """stdout 句柄是否可用；重定向到文件/管道时同样返回 True。"""
+    if sys.stdout is None:
+        return False
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.GetStdHandle.restype = ctypes.c_void_p
+        handle = kernel32.GetStdHandle(-11)  # STD_OUTPUT_HANDLE
+        return bool(handle) and handle != ctypes.c_void_p(-1).value
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _ensure_console() -> None:
-    """windowed 打包（无控制台）时，非 GUI 子命令尝试附加父进程控制台。"""
+    """windowed 打包（无控制台）时，非 GUI 子命令补齐输出。
+
+    - 重定向/管道、cmd /c、已附加控制台：stdout 句柄有效，保持不动；
+    - PowerShell 直调 windowed exe：句柄可能为空或无效，尝试 AttachConsole
+      附加父进程控制台，成功后再重开 CONOUT$。
+    """
     if os.name != "nt":
         return
-    if sys.stdout is not None:
+    if _stdout_handle_ok():
         return
     try:
         import ctypes
 
-        ctypes.windll.kernel32.AttachConsole(-1)  # ATTACH_PARENT_PROCESS
+        kernel32 = ctypes.windll.kernel32
+        if not kernel32.AttachConsole(-1):  # ATTACH_PARENT_PROCESS
+            return
         handle = open("CONOUT$", "w", encoding="utf-8", errors="replace", buffering=1)
         sys.stdout = handle
         sys.stderr = handle

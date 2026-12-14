@@ -59,6 +59,10 @@ python -m pip install "PySide6>=6.6"     # 只用 CLI 时不需要
 本项目不需要安装成包：在项目根目录直接 `python -m pdfmosaic ...` 或 `python pdfmosaic.py ...`。
 `python -m pdfmosaic gui` 会延迟导入 PySide6，未安装时 CLI 其它子命令照常可用。
 
+> `dist\PDFMosaic.exe` 是 GUI 子系统程序：`cmd /c` 下可直接看到输出、重定向到文件；
+> PowerShell 直调 `--version`/错误命令也能显示，但 PowerShell 的 `> 文件` 重定向对 GUI 程序不可靠，
+> 脚本请用 `cmd /c` 或 `Start-Process -Wait -RedirectStandardOutput`。
+
 ## 3. 快速开始
 
 ```powershell

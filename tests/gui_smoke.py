@@ -1446,11 +1446,15 @@ def main() -> int:
         "H2 超大页画布位图非空",
         f"{huge_canvas.width()}x{huge_canvas.height()}" if huge_canvas else "无",
     )
+    # 提示由 _show_temporary 保护：等事件循环跑完后再读，仍应可见
+    QTest.qWait(150)
+    app.processEvents()
+    status_message = win.statusBar().currentMessage()
     check(
-        "dpi" in win.statusBar().currentMessage()
-        or "页面过大" in win.statusBar().currentMessage(),
-        "H2 超大页状态栏提示",
-        win.statusBar().currentMessage(),
+        ("dpi" in status_message or "页面过大" in status_message)
+        and "工程：" not in status_message,
+        "H2 超大页状态栏提示未被常驻状态覆盖",
+        status_message,
     )
 
     # 切回正常页：程序可继续操作

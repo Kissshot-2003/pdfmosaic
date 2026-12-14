@@ -34,6 +34,11 @@ PDFMosaic.exe cut a.pdf --cut 2x2 --layout 2x2 -o 输出.pdf
 
 > 从命令提示符运行时，程序会附加到当前控制台并打印结果；
 > 双击启动（无参数）只开界面。
+>
+> **脚本/重定向注意**：`PDFMosaic.exe` 是 GUI 子系统程序。`cmd /c "… > out.txt"` 的重定向正常；
+> PowerShell 直接 `> 文件` 等重定向对 GUI 程序不可靠（文件可能为空），脚本里请用
+> `cmd /c` 或 `Start-Process -Wait -RedirectStandardOutput`。
+> PowerShell 直接运行 `PDFMosaic.exe --version` 会显示结果。
 
 ---
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import tempfile
+import time
 
 from PySide6.QtCore import QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QIcon, QKeySequence, QPainter, QPen, QPixmap
@@ -307,6 +308,7 @@ class MainWindow(QMainWindow):
         self._layout: tuple[str, int, int, float, float] | None = None
         self._layout_grid: Grid | None = None
         self._last_reflow_moved = 0
+        self._temporary_until = 0.0
         self._page_thumb_cache: dict[tuple[int, int], QPixmap] = {}
         self._frag_thumb_cache: dict[tuple, QPixmap] = {}
 
@@ -937,13 +939,13 @@ class MainWindow(QMainWindow):
             f"{page.width:.0f}×{page.height:.0f} pt"
         )
         if not info.ok:
-            self.statusBar().showMessage(
+            self._show_temporary(
                 f"页面过大（{page.width:.0f}×{page.height:.0f} pt），已显示占位图；"
                 f"{info.message}",
                 8000,
             )
         elif info.dpi < self.PAGE_DPI - 0.5:
-            self.statusBar().showMessage(
+            self._show_temporary(
                 f"页面较大，已按 {info.dpi:.1f} dpi 渲染"
                 f"（{info.width}×{info.height} 像素，"
                 f"约 {info.pixels * 3 / 1024 / 1024:.0f} MB）",
@@ -2530,7 +2532,16 @@ class MainWindow(QMainWindow):
             parts.append("未保存 *")
         self.setWindowTitle(" — ".join(parts))
 
+    def _show_temporary(self, message: str, timeout_ms: int = 5000) -> None:
+        """显示临时提示，并在 timeout 内阻止 _update_status 覆盖它。"""
+        self._temporary_until = time.monotonic() + timeout_ms / 1000.0
+        self.statusBar().showMessage(message, timeout_ms)
+        # 超时后恢复常驻状态文本
+        QTimer.singleShot(timeout_ms + 50, self._update_status)
+
     def _update_status(self) -> None:
+        if time.monotonic() < self._temporary_until:
+            return
         grid = self._layout_grid
         layout = (
             f"{grid.paper_name} {grid.rows}×{grid.cols}（每页 {grid.cells_per_page} 格）"

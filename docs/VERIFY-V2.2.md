@@ -175,3 +175,71 @@ Start-Process .\dist\PDFMosaic.exe
   旧模板需手动复制（见 `docs/MIGRATION.md`）。
 - `dist/`、`build/` 不入库，需用 `PDFMosaic.spec` 复现构建。
 - exe 仍未签名，可能触发 SmartScreen/杀软提示。
+
+---
+
+## 7. 验收修复（H2 状态栏 / PowerShell 输出）
+
+### 7.1 H2 状态栏提示间歇被覆盖
+
+**根因**：`select_page()` 用 `statusBar().showMessage(msg, timeout)` 显示超大页提示，
+但随后同一调用链里的 `_update_status()` 用**无 timeout** 的 `showMessage(常驻状态)`
+把它覆盖；`_update_status` 在 `_sync_tree_selection()` 触发的刷新中随机先/后执行，
+所以约一半运行失败。
+
+**修法**：
+
+- 新增 `_show_temporary(message, timeout_ms)`：记录 `_temporary_until`，再 `showMessage`；
+- `_update_status()` 在 `_temporary_until` 之前直接返回，不再覆盖临时提示；
+  超时后由 `QTimer.singleShot` 恢复常驻文本；
+- `select_page()` 的「页面过大 / 已按 N dpi 渲染」改走 `_show_temporary`。
+- gui_smoke 的 H2 断言改为：`QTest.qWait(150)` 让事件循环跑完再读取，
+  并断言消息含 `dpi`/`页面过大` 且不含 `工程：`（即未被常驻状态覆盖）；
+  渲染对象仍由 `safe_render_page()` 的 `RenderInfo` 直接断言。
+
+**连续 5 次 gui_smoke**：
+
+| 运行 | 结果 |
+|---|---|
+| RUN 1 | EXIT=0，FAILS=0 |
+| RUN 2 | EXIT=0，FAILS=0 |
+| RUN 3 | EXIT=0，FAILS=0 |
+| RUN 4 | EXIT=0，FAILS=0 |
+| RUN 5 | EXIT=0，FAILS=0 |
+
+### 7.2 PowerShell 直调 exe 无输出
+
+**根因**：`_ensure_console()` 只在 `sys.stdout is None` 时附加控制台；
+PowerShell 直调 windowed exe 时 stdout 可能不是 `None` 而是无效句柄，
+于是既不 AttachConsole，也不重开 `CONOUT$`，输出被静默丢弃。
+
+**修法**：
+
+- 新增 `_stdout_handle_ok()`：用 `GetStdHandle(STD_OUTPUT_HANDLE)` 判断句柄有效性；
+- 句柄有效（cmd /c、重定向到文件/管道）→ 保持不动；
+- 句柄为空/无效（PowerShell 直调）→ `AttachConsole(ATTACH_PARENT_PROCESS)`，
+  成功后重开 `CONOUT$` 作为 stdout/stderr。
+
+**四种实测（新 exe，76,371,112 字节）**：
+
+| 调用方式 | `--version` | 无效子命令 |
+|---|---|---|
+| PowerShell 直调 `& .\dist\PDFMosaic.exe --version` | `pdfmosaic 2.2.0` | usage + error，exit 2 |
+| `cmd /c "dist\PDFMosaic.exe --version"` | `pdfmosaic 2.2.0` | 同上 |
+| PowerShell 重定向 `> out\ps-ver2.txt` | 空文件 | 空文件 |
+| cmd 重定向 `> out\cmd-ver.txt 2>&1` | `pdfmosaic 2.2.0` | usage + error |
+
+PowerShell 对 GUI 子系统程序的重定向本身不传递 stdout（与本次修改无关），
+脚本/重定向请使用 `cmd /c` 或 `Start-Process -Wait -RedirectStandardOutput`，
+已写入 README 与用户指南。
+
+### 7.3 重建与回归
+
+| 项 | 值 |
+|---|---|
+| 构建 | `pyinstaller --noconfirm PDFMosaic.spec`，**61.9 秒** |
+| 体积 | **76,371,112 字节（约 72.83 MiB）** |
+| exe batch（rotated-corners 1x1） | exit 0，4 页，四条角标全在 |
+| `tests/smoke.py` | 25/25 |
+| `tests/verify.py` | 23 项 |
+| `tests/gui_smoke.py` | 210/210，连续 5 次全过 |
