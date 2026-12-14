@@ -2580,7 +2580,9 @@ class MainWindow(QMainWindow):
             "支持页内偏移/缩放、显式输出页、模板、批量处理与工程文件。\n\n"
             f"PyMuPDF {fitz.version[0]}（MuPDF {fitz.version[1]}）\n"
             f"PySide6 {pyside_version} / Qt {qVersion()}\n"
-            f"Python {platform.python_version()}",
+            f"Python {platform.python_version()}\n\n"
+            "许可：AGPL-3.0（Copyright (C) 2026 PDFMosaic contributors）\n"
+            "第三方声明见 THIRD-PARTY-NOTICES.md；完整许可见 LICENSE。",
         )
 
     # ------------------------------------------------------------------ 事件

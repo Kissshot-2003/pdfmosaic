@@ -220,7 +220,7 @@ PowerShell 直调 windowed exe 时 stdout 可能不是 `None` 而是无效句柄
 - 句柄为空/无效（PowerShell 直调）→ `AttachConsole(ATTACH_PARENT_PROCESS)`，
   成功后重开 `CONOUT$` 作为 stdout/stderr。
 
-**四种实测（新 exe，76,371,112 字节）**：
+**四种实测（许可改动后重建的 exe，76,370,725 字节）**：
 
 | 调用方式 | `--version` | 无效子命令 |
 |---|---|---|
@@ -235,11 +235,30 @@ PowerShell 对 GUI 子系统程序的重定向本身不传递 stdout（与本次
 
 ### 7.3 重建与回归
 
+许可文本与关于对话框改动后再次重建：
+
 | 项 | 值 |
 |---|---|
-| 构建 | `pyinstaller --noconfirm PDFMosaic.spec`，**61.9 秒** |
-| 体积 | **76,371,112 字节（约 72.83 MiB）** |
-| exe batch（rotated-corners 1x1） | exit 0，4 页，四条角标全在 |
+| 构建 | `pyinstaller --noconfirm PDFMosaic.spec`，**70.0 秒** |
+| 体积 | **76,370,725 字节（约 72.83 MiB）** |
+| dist 附带 | `LICENSE`（34,836 字节）、`THIRD-PARTY-NOTICES.md`（5,868 字节） |
+| `cmd /c "dist\PDFMosaic.exe --version"` | `pdfmosaic 2.2.0`，exit 0 |
+| PowerShell 直调 `& .\dist\PDFMosaic.exe --version` | `pdfmosaic 2.2.0` |
 | `tests/smoke.py` | 25/25 |
 | `tests/verify.py` | 23 项 |
-| `tests/gui_smoke.py` | 210/210，连续 5 次全过 |
+| `tests/gui_smoke.py` | 210/210 |
+
+### 7.4 许可合规（AGPL-3.0）
+
+- 新增根目录 `LICENSE`（AGPL-3.0 官方全文，顶部含项目版权行与 SPDX 标识）；
+- 新增 `THIRD-PARTY-NOTICES.md`：PyMuPDF 1.28.0 / MuPDF 1.29.0（AGPL-3.0）、
+  PySide6 6.11.1 / Qt 6.11.1（LGPL-3.0）、Python 3.14.8（PSF-2.0）、
+  PyInstaller 6.22.3（GPL-2.0-or-later + bootloader 例外）、自制图标；
+- 说明 onefile exe 内含组件、分发需随附 `LICENSE` 与声明、源码获取方式、
+  Qt LGPL 的替换要求与 onefile 限制；
+- 「关于」对话框新增：许可 AGPL-3.0、第三方声明位置；
+- 因关于对话框改动，**已重新构建 exe**（上表）；
+- 分发时将 `LICENSE`、`THIRD-PARTY-NOTICES.md` 放在 exe 旁边（本次已复制到 `dist/`，不入库）。
+
+目录改名调查见 [`RENAME-CHECKLIST.md`](RENAME-CHECKLIST.md)：代码/测试/spec 无绝对路径，
+仅 README 目录树与历史 VERIFY 文档含旧目录名，移动后无需改代码。

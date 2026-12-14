@@ -461,8 +461,10 @@ python -m pdfmosaic cut --json samples\layout-demo.json -o out\json-demo.pdf
 ## 9. 目录结构
 
 ```
-pdf-cut-layout/
+pdf-cut-layout/               目录名可改，移动后无需改代码（见 docs/RENAME-CHECKLIST.md）
 ├─ README.md                 本文
+├─ LICENSE                   **AGPL-3.0 全文（项目许可）**
+├─ THIRD-PARTY-NOTICES.md    **第三方组件与许可声明**
 ├─ requirements.txt          PyMuPDF（必需）+ PySide6（GUI）
 ├─ pdfmosaic.py              脚本入口（= python -m pdfmosaic）
 ├─ pdfcut.py                 旧入口兼容 shim（提示更名后转发到 pdfmosaic）
@@ -507,6 +509,7 @@ pdf-cut-layout/
 │  ├─ VERIFY-V2.1.md         V2.1 实测记录（B1/H1/H2 + exe 重建）
 │  ├─ VERIFY-V2.2.md         V2.2 实测记录（更名/工程兼容/exe 重建）
 │  ├─ MIGRATION.md           升级迁移说明（旧工程/旧命令/旧 exe）
+│  ├─ RENAME-CHECKLIST.md    目录改名前的路径调查与移动后验证清单
 │  ├─ VERIFY-B1.md           B1 旋转页归一化修复记录
 │  ├─ VERIFY-H1.md           H1 版式撤销/重做修复记录
 │  ├─ VERIFY-H2.md           H2 超大页面渲染保护记录
@@ -620,3 +623,30 @@ python -m PyInstaller PDFMosaic.spec   # 输出 dist\PDFMosaic.exe
   （避免环境里损坏的第三方库触发 PyInstaller hook 失败）；
 - `build/`、`dist/` 已加入 `.gitignore`，spec 保留可复现构建；
 - 重新构建前建议删除 `build/`、`dist/`（spec 已带 `--clean` 效果需手动清理）。
+- **分发时**：把 `LICENSE` 与 `THIRD-PARTY-NOTICES.md` 复制到 exe 旁边一起交付（不要提交 `dist/` 大文件）。
+
+## 14. 许可与合规
+
+- 项目许可：**AGPL-3.0-or-later**，全文见 [`LICENSE`](LICENSE)；
+  SPDX：`AGPL-3.0-or-later`；官方文本：<https://www.gnu.org/licenses/agpl-3.0.txt>。
+- 版权：Copyright (C) 2026 PDFMosaic contributors。
+- 选择 AGPL-3.0 的原因：本程序使用 **PyMuPDF / MuPDF**，其开源许可为 AGPL-3.0；
+  在不单独向 Artifex 购买商业授权时，按 AGPL-3.0 分发是唯一合规方式。
+- 第三方组件、版本与义务见 [`THIRD-PARTY-NOTICES.md`](THIRD-PARTY-NOTICES.md)
+  （PyMuPDF / MuPDF、PySide6 / Qt LGPL、Python、PyInstaller 打包例外、自制图标）。
+
+**按使用场景区分**：
+
+1. **个人本机自用**：只在自己电脑上运行、不向他人提供副本，不触发 AGPL 的分发义务；
+   仍建议保留 `LICENSE` 与第三方声明。
+2. **公开或发给他人**（含公司内部跨人使用、网盘/群文件、随产品附送）：
+   - 必须遵守 **AGPL-3.0**：随附 `LICENSE`、`THIRD-PARTY-NOTICES.md`；
+   - 提供**对应源码获取方式**：仓库地址，或随附与 exe 完全对应的源码包/构建提交号；
+   - 保留版权、许可与无担保声明；你修改后的版本同样按 AGPL-3.0 提供源码；
+   - Qt / PySide6 为 LGPL-3.0：不得阻止接收者替换 Qt 库（做法见 THIRD-PARTY-NOTICES 第 3 节）。
+3. **闭源商业分发**：
+   - 需向 **Artifex** 购买 PyMuPDF / MuPDF 商业授权（<https://artifex.com/licensing/>）；
+   - 处理 **Qt / PySide6 LGPL** 合规，或向 The Qt Company 购买商业授权；
+   - 保留第三方声明，并按商业授权条款分发；建议正式发布前咨询法律顾问。
+
+> 以上为项目维护者的合规说明，不构成法律意见。

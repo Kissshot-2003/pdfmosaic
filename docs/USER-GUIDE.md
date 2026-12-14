@@ -216,3 +216,23 @@ V2.2 不支持带密码的 PDF。请先用阅读器去掉密码再使用；批�
 - 批量在界面线程执行，文件很多时窗口会短暂无响应；
 - 预览内容用缩略图绘制，超大缩放时略糊（以导出结果为准）；
 - 未签名 exe，可能触发杀软误报。
+
+---
+
+## 10. 许可与分发
+
+PDFMosaic 以 **AGPL-3.0-or-later** 发布（Copyright (C) 2026 PDFMosaic contributors），
+全文见项目根目录 `LICENSE`；第三方组件与义务见 `THIRD-PARTY-NOTICES.md`。
+选择 AGPL-3.0 是因为程序使用 **PyMuPDF / MuPDF**（AGPL-3.0）。
+
+按使用场景：
+
+1. **个人本机自用**：不向他人提供副本，不触发 AGPL 分发义务，建议保留许可文件。
+2. **公开或发给他人**：必须遵守 AGPL-3.0——随附 `LICENSE` 与 `THIRD-PARTY-NOTICES.md`，
+   提供对应源码获取方式（仓库地址或随附源码），保留声明；修改后的版本同样需要提供源码。
+   Qt / PySide6 为 LGPL-3.0，不得阻止接收者替换 Qt 库（详见 THIRD-PARTY-NOTICES 第 3 节）。
+3. **闭源商业分发**：需向 Artifex 购买 PyMuPDF / MuPDF 商业授权，并处理 Qt LGPL 合规
+   （或购买 Qt 商业授权）。
+
+「关于」对话框会显示许可与第三方声明位置。分发 exe 时请把 `LICENSE`、
+`THIRD-PARTY-NOTICES.md` 放在 exe 旁边。以上不构成法律意见。
