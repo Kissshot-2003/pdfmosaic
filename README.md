@@ -245,6 +245,8 @@ python -m pdfcut gui samples\sample.pdf samples\extra.pdf   # 直接加载
 - 画布场景坐标**就是 pt**（左上原点），框选与拖动结果直接作为 `clip`，不做二次换算；
 - 手柄尺寸按 `7pt / 视图缩放` 计算，屏幕上恒定约 14px，缩放后命中仍精确；
 - 源页旋转统一走 `engine.open_source(path, "normalize")`，GUI 与 CLI 使用同一份归一化逻辑；
+- 页面位图统一走 `gui/thumbs.py::safe_render_page`：32 MP / 单边 16000 px 预算内自动降 DPI，
+  渲染异常按 `96/72/48/24/12` 梯度降级，仍失败返回灰底「页面过大」占位图；异常不会进入 Qt 事件循环（H2）；
 - 导出把页面列表翻译成 `Plan.pages`：每页片段按格位构造 `Fragment`，空页保留为 `[]`，
   由 `engine.compose` 生成空白纸张页；`save_document` 与 CLI 完全同一条代码路径；
 - 片段的 `rotate` 与缩略图/导出共用 `show_pdf_page(rotate=...)`；
@@ -565,6 +567,7 @@ python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.p
 | 加密 PDF | 直接报错退出（退出码 1） | 可加密码参数 |
 | 覆盖输出 | 导出/`-o` 指向已存在文件会直接覆盖（GUI 保存对话框会二次确认） | 需要 `--force` 语义再加 |
 | 视图状态只存缩放 | 不保存滚动位置 | 视需要扩展 |
+| 超大页面显示分辨率 | 位图渲染有 32 MP / 单边 16000 px 预算，超过会自动降 DPI（20000×20000 pt 约 20 dpi），再失败显示灰底占位图 | 已保护（H2），导出仍是矢量、不受影响 |
 | 撤销含版式 | 纸张/网格/边距/间距随撤销栈恢复；连续调整合并为一步 | 已支持（H1） |
 | 重定位按 basename 自动匹配 | 同名不同内容的文件会被直接采用 | 需要确认时逐个定位 |
 

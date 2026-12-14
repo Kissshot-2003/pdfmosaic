@@ -65,7 +65,7 @@ from .state import (
     OutputPage,
     PageRef,
 )
-from .thumbs import fragment_pixmap, page_pixmap
+from .thumbs import fragment_pixmap, safe_render_page
 
 APP_VERSION = "2.0.0"
 WINDOW_TITLE = "pdfcut V2.0"
@@ -850,10 +850,13 @@ class MainWindow(QMainWindow):
         cached = self._page_thumb_cache.get(key)
         if cached is not None:
             return cached
+        work = doc.source.work
+        if not (0 <= page.work_page_no < work.page_count):
+            return None
         try:
-            dpi = max(10, round(self.THUMB_WIDTH / page.width * 72))
-            pix = page_pixmap(doc.source, page, dpi=dpi)
-        except PdfCutError:
+            dpi = max(10, round(self.THUMB_WIDTH / max(page.width, 1e-6) * 72))
+            pix = safe_render_page(work[page.work_page_no], dpi=dpi).pixmap
+        except Exception:  # noqa: BLE001 - 缩略图失败不影响其它功能
             return None
         if pix.isNull():
             return None
@@ -879,7 +882,7 @@ class MainWindow(QMainWindow):
             return QPixmap()
         try:
             pix = fragment_pixmap(doc.source, fragment, width=self.FRAG_THUMB)
-        except PdfCutError:
+        except Exception:  # noqa: BLE001 - 含超大页渲染异常
             return QPixmap()
         self._frag_thumb_cache[key] = pix
         return pix
@@ -896,24 +899,49 @@ class MainWindow(QMainWindow):
         doc = self._doc_by_uid(page.doc_uid)
         if doc is None:
             return
+        work = doc.source.work
+        if not (0 <= page.work_page_no < work.page_count):
+            self.statusBar().showMessage("页面不存在，无法显示", 5000)
+            return
+        # 统一安全渲染：预算限幅 + 梯度降级 + 占位图，异常不进入 Qt 事件循环
         try:
-            pixmap = page_pixmap(doc.source, page, dpi=self.PAGE_DPI)
-        except PdfCutError as exc:
-            QMessageBox.warning(self, "无法显示页面", str(exc))
+            info = safe_render_page(work[page.work_page_no], dpi=self.PAGE_DPI)
+        except Exception as exc:  # noqa: BLE001 - 含 MemoryError / FzErrorLimit
+            self.statusBar().showMessage(f"页面渲染失败：{exc}", 8000)
+            self.page_label.setText(
+                f"{doc.name} · 第 {page.page_index + 1} 页 · 渲染失败"
+            )
             return
 
         self.current_page = page
-        self.canvas.set_page(page, pixmap, self.store.for_page(page))
+        self.canvas.set_page(page, info.pixmap, self.store.for_page(page))
         self.page_label.setText(
             f"{doc.name} · 第 {page.page_index + 1} 页 · "
             f"{page.width:.0f}×{page.height:.0f} pt"
         )
+        if not info.ok:
+            self.statusBar().showMessage(
+                f"页面过大（{page.width:.0f}×{page.height:.0f} pt），已显示占位图；"
+                f"{info.message}",
+                8000,
+            )
+        elif info.dpi < self.PAGE_DPI - 0.5:
+            self.statusBar().showMessage(
+                f"页面较大，已按 {info.dpi:.1f} dpi 渲染"
+                f"（{info.width}×{info.height} 像素，"
+                f"约 {info.pixels * 3 / 1024 / 1024:.0f} MB）",
+                6000,
+            )
         self._sync_tree_selection(page)
 
     def _on_tree_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
         page = item.data(0, Qt.UserRole)
-        if isinstance(page, PageRef):
+        if not isinstance(page, PageRef):
+            return
+        try:
             self.select_page(page)
+        except Exception as exc:  # noqa: BLE001 - 绝不让渲染异常逃出 Qt 槽
+            self.statusBar().showMessage(f"无法显示页面：{exc}", 8000)
 
     def _sync_tree_selection(self, page: PageRef) -> None:
         it = QTreeWidgetItemIterator(self.tree)

@@ -48,11 +48,11 @@ import fitz  # noqa: E402
 from PySide6.QtCore import QMimeData, QPoint, QPointF, QRectF, Qt, QUrl  # noqa: E402
 from PySide6.QtGui import QDragEnterEvent, QDropEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QMessageBox  # noqa: E402
+from PySide6.QtWidgets import QMessageBox, QTreeWidgetItemIterator  # noqa: E402
 
 from pdfcut.gui.app import create_window  # noqa: E402
 from pdfcut.gui.layout_preview import LayoutPreviewDialog  # noqa: E402
-from pdfcut.gui.thumbs import page_pixmap  # noqa: E402
+from pdfcut.gui.thumbs import MAX_PIXELS, page_pixmap, safe_render_page  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "out")
@@ -72,6 +72,34 @@ def silence_dialogs() -> None:
     QMessageBox.information = staticmethod(lambda *a, **k: QMessageBox.Ok)
     QMessageBox.critical = staticmethod(lambda *a, **k: QMessageBox.Ok)
     QMessageBox.question = staticmethod(lambda *a, **k: QMessageBox.Yes)
+
+
+def tree_item_for_page(win, page):
+    it = QTreeWidgetItemIterator(win.tree)
+    while it.value():
+        if it.value().data(0, Qt.UserRole) == page:
+            return it.value()
+        it += 1
+    return None
+
+
+def make_huge_pdf(path: str) -> None:
+    """H2 样例：20000×20000 / 8000×4000 / 正常 A4 三页。"""
+    doc = fitz.open()
+    for w, h, label in (
+        (20000, 20000, "HUGE"),
+        (8000, 4000, "WIDE"),
+        (595.28, 841.89, "NORMAL"),
+    ):
+        page = doc.new_page(width=w, height=h)
+        page.insert_text((40, 120), f"{label} {w:.0f}x{h:.0f}", fontname="helv", fontsize=48)
+        page.draw_rect(
+            fitz.Rect(40, 200, max(80, w - 40), max(240, h - 40)),
+            color=(0.9, 0.1, 0.1),
+            width=4,
+        )
+    doc.save(path, garbage=4, deflate=True)
+    doc.close()
 
 
 def out_of_grid(store):
@@ -1371,6 +1399,132 @@ def main() -> int:
         "H1 dirty 时关闭前弹出保存提示",
         messages[0] if messages else "未提示",
     )
+    win.dirty = False
+    win._reset_workspace()
+    app.processEvents()
+
+    # 31) H2：超大页面安全渲染（预算限幅 / 降级 / 占位图 / 异常不逃出 Qt 槽）
+    huge_pdf = os.path.join(OUT, "gui-h2-huge.pdf")
+    make_huge_pdf(huge_pdf)
+    win.load_files([huge_pdf])
+    app.processEvents()
+    huge_doc = win.documents[0]
+    check(len(huge_doc.pages) == 3, "H2 超大样例加载 3 页", str(len(huge_doc.pages)))
+
+    huge_page, wide_page, normal_page = huge_doc.pages[:3]
+    huge_info = safe_render_page(
+        huge_doc.source.work[huge_page.work_page_no], dpi=win.PAGE_DPI
+    )
+    wide_info = safe_render_page(
+        huge_doc.source.work[wide_page.work_page_no], dpi=win.PAGE_DPI
+    )
+    check(
+        huge_info.ok and huge_info.pixels <= MAX_PIXELS,
+        "H2 20000×20000 页按预算渲染",
+        f"dpi={huge_info.dpi:.1f} px={huge_info.width}×{huge_info.height} "
+        f"{huge_info.pixels / 1e6:.1f}MP {huge_info.pixels * 3 / 1024 / 1024:.0f}MB",
+    )
+    check(
+        wide_info.ok and wide_info.pixels <= MAX_PIXELS,
+        "H2 8000×4000 页按预算渲染",
+        f"dpi={wide_info.dpi:.1f} px={wide_info.width}×{wide_info.height} "
+        f"{wide_info.pixels / 1e6:.1f}MP {wide_info.pixels * 3 / 1024 / 1024:.0f}MB",
+    )
+
+    # 点击 20000×20000 页：不崩溃，有提示，画布有占位/位图
+    huge_item = tree_item_for_page(win, huge_page)
+    check(huge_item is not None, "H2 树中存在超大页项")
+    win._on_tree_clicked(huge_item, 0)
+    app.processEvents()
+    check(
+        win.current_page == huge_page and win.canvas.page == huge_page,
+        "H2 点击超大页后仍可选中并有画布",
+    )
+    huge_canvas = win.canvas._page_item.pixmap() if win.canvas._page_item else None
+    check(
+        huge_canvas is not None and not huge_canvas.isNull(),
+        "H2 超大页画布位图非空",
+        f"{huge_canvas.width()}x{huge_canvas.height()}" if huge_canvas else "无",
+    )
+    check(
+        "dpi" in win.statusBar().currentMessage()
+        or "页面过大" in win.statusBar().currentMessage(),
+        "H2 超大页状态栏提示",
+        win.statusBar().currentMessage(),
+    )
+
+    # 切回正常页：程序可继续操作
+    normal_item = tree_item_for_page(win, normal_page)
+    win._on_tree_clicked(normal_item, 0)
+    app.processEvents()
+    check(
+        win.current_page == normal_page,
+        "H2 可从超大页切回正常页",
+        f"current={win.current_page.page_index if win.current_page else None}",
+    )
+    normal_canvas = win.canvas._page_item.pixmap() if win.canvas._page_item else None
+    check(
+        normal_canvas is not None and not normal_canvas.isNull(),
+        "H2 正常页画布位图非空",
+    )
+
+    # 左侧页缩略图也走同一保护
+    huge_thumb = win._page_thumb(huge_doc, huge_page)
+    check(
+        huge_thumb is not None and not huge_thumb.isNull() and huge_thumb.width() <= 96,
+        "H2 超大页缩略图在保护下生成",
+        f"{huge_thumb.width()}x{huge_thumb.height()}" if huge_thumb else "无",
+    )
+
+    # 片段缩略图：在超大页上取一块，仍能安全渲染
+    huge_frag = win.store.add(huge_page, (100, 100, 6000, 6000))
+    app.processEvents()
+    check(huge_frag is not None, "H2 超大页可创建片段")
+    frag_thumb = win._fragment_thumb(huge_frag) if huge_frag else None
+    check(
+        frag_thumb is not None and not frag_thumb.isNull(),
+        "H2 超大页片段缩略图非空",
+        f"{frag_thumb.width()}x{frag_thumb.height()}" if frag_thumb else "无",
+    )
+
+    # 渲染全失败 → 占位图 + 错误信息（模拟 FzErrorLimit）
+    class _FailingPage:
+        rect = fitz.Rect(0, 0, 20000, 20000)
+
+        def get_pixmap(self, dpi=150):
+            raise RuntimeError("FzErrorLimit: Overly large image (simulated)")
+
+    failed = safe_render_page(_FailingPage(), dpi=150)
+    check(
+        not failed.ok
+        and not failed.pixmap.isNull()
+        and failed.pixmap.width() > 0
+        and "FzErrorLimit" in failed.message,
+        "H2 渲染失败返回占位图并保留错误",
+        f"{failed.pixmap.width()}x{failed.pixmap.height()} {failed.message}",
+    )
+
+    # 即使 select_page 抛异常，_on_tree_clicked 也不能让异常进入 Qt 事件循环
+    original_select = win.select_page
+
+    def _boom(_page):
+        raise RuntimeError("boom-render")
+
+    win.select_page = _boom
+    try:
+        win._on_tree_clicked(huge_item, 0)  # 不应抛出
+        raised = False
+    except Exception:  # noqa: BLE001
+        raised = True
+    finally:
+        win.select_page = original_select
+    check(not raised, "H2 渲染异常被 _on_tree_clicked 捕获")
+    check(
+        "无法显示页面" in win.statusBar().currentMessage(),
+        "H2 异常路径有状态栏提示",
+        win.statusBar().currentMessage(),
+    )
+
     win.dirty = False
     win._reset_workspace()
     app.processEvents()
