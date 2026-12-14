@@ -2,8 +2,8 @@
 
 **状态：已完成（2026-12）**
 
-- 旧路径：`D:\通用项目\pdf-cut-layout`
-- 新路径：`D:\通用项目\pdfmosaic`
+- 旧路径：`<工作区>\pdf-cut-layout`
+- 新路径：`<工作区>\pdfmosaic`
 - 旧目录现在只剩 `MOVED-TO.txt`（说明改名与新位置）；等占用旧目录的进程（编辑器/终端/Git 客户端）
   释放后即可删除整个旧目录。会话与新提交都在新目录进行。
 - 仓库内的代码、测试、spec 未做路径改动（全部基于 `__file__`/相对路径）；
@@ -19,14 +19,14 @@
 ```powershell
 Select-String -Path (Get-ChildItem -Recurse -File -Include *.py,*.md,*.spec,*.json,*.txt,*.ps1,*.toml,*.cfg `
     | Where-Object { $_.FullName -notmatch "\\out\\|\\build\\|\\dist\\|\\.git\\" }) `
-    -Pattern "D:\\通用项目\\pdf-cut-layout|pdf-cut-layout"
+    -Pattern "pdf-cut-layout"
 ```
 
 结果（文件:行号）：
 
 | 文件 | 行号 | 内容性质 |
 |---|---|---|
-| `README.md` | 93 | 示例命令输出中的 `D:\通用项目\pdf-cut-layout\out\...`（展示用） |
+| `README.md` | 93 | 示例命令输出中的 `<工作区>\pdf-cut-layout\out\...`（展示用） |
 | `README.md` | 97 | 同上（预览图路径） |
 | `README.md` | 464 | 目录结构树根名 `pdf-cut-layout/` |
 | `docs/VERIFY.md` | 8, 49, 50, 54, 66, 96, 165, 166, 189, 220, 223, 247, 265 | V0 历史验证记录（命令输出） |
@@ -70,11 +70,11 @@ Select-String -Path (Get-ChildItem -Recurse -File -Include *.py,*.md,*.spec,*.js
 
 ## 3. 移动后的验证清单（已在新目录执行）
 
-新目录：`D:\通用项目\pdfmosaic`。
+新目录：`<工作区>\pdfmosaic`。
 
 ```powershell
 # 0) 在新目录打开终端
-cd D:\通用项目\pdfmosaic
+cd <工作区>\pdfmosaic
 
 # 1) Git 状态与历史
 git status                # 应为 clean

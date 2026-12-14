@@ -1,0 +1,12 @@
+# 统一换行与二进制标记，避免 Windows 下 CRLF 噪音
+* text=auto eol=lf
+
+*.pdf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.exe binary
+*.ttf binary
+*.otf binary

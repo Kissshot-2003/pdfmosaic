@@ -4,3 +4,9 @@ out/
 .venv/
 build/
 dist/
+
+# 工具/系统缓存
+.pytest_cache/
+*.log
+.DS_Store
+Thumbs.db
