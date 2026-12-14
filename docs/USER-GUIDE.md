@@ -1,7 +1,7 @@
-# pdfcut 用户指南（V2.1）
+# PDFMosaic 用户指南（V2.2）
 
-> 适用版本：pdfcut 2.1.0（Windows 10/11）
-> 程序：`PDFCut.exe`（单文件，无需安装 Python）
+> 适用版本：PDFMosaic 2.2.0（Windows 10/11）
+> 程序：`PDFMosaic.exe`（单文件，无需安装 Python）
 
 ---
 
@@ -21,15 +21,15 @@
 
 ## 2. 打开程序
 
-- **双击 `PDFCut.exe`**：直接打开图形界面（无需参数）。
+- **双击 `PDFMosaic.exe`**：直接打开图形界面（无需参数）。
 - 首次启动会先解压内置资源，**可能需要 5–15 秒**，属正常现象。
 - 也可以从命令行使用：
 
 ```bat
-PDFCut.exe gui                     :: 打开界面（同双击）
-PDFCut.exe info 某文件.pdf          :: 查看页数/尺寸/文字量
-PDFCut.exe batch a.pdf b.pdf --template a4-2x2 -o 输出目录
-PDFCut.exe cut a.pdf --cut 2x2 --layout 2x2 -o 输出.pdf
+PDFMosaic.exe gui                     :: 打开界面（同双击）
+PDFMosaic.exe info 某文件.pdf          :: 查看页数/尺寸/文字量
+PDFMosaic.exe batch a.pdf b.pdf --template a4-2x2 -o 输出目录
+PDFMosaic.exe cut a.pdf --cut 2x2 --layout 2x2 -o 输出.pdf
 ```
 
 > 从命令提示符运行时，程序会附加到当前控制台并打印结果；
@@ -130,18 +130,21 @@ PDFCut.exe cut a.pdf --cut 2x2 --layout 2x2 -o 输出.pdf
 命令行等价：
 
 ```bat
-PDFCut.exe batch a.pdf b.pdf --template a4-2x2 -o out
-PDFCut.exe batch a.pdf b.pdf --template a4-2x2 --merge -o out
+PDFMosaic.exe batch a.pdf b.pdf --template a4-2x2 -o out
+PDFMosaic.exe batch a.pdf b.pdf --template a4-2x2 --merge -o out
 ```
 
 ---
 
-## 6. 工程文件（.pdfcut）
+## 6. 工程文件（.pdfmosaic）
 
 - `保存工程`（Ctrl+S）/`打开工程`（Ctrl+Shift+O）：保存文档路径、片段、输出页、版式、模板/视图状态；
 - 工程是纯 JSON（`schemaVersion: 3`），可以备份、发同事；
 - 重新打开时若源 PDF 找不到，会弹窗让你**重新定位**，同名文件自动匹配；也可以选择跳过；
 - 关闭窗口时若有未保存修改会提示保存。
+- **从旧版升级**：`.pdfcut` 工程可直接打开（V2.2 起扩展名为 `.pdfmosaic`）；
+  保存时会提示并另存为 `.pdfmosaic`，不会覆盖原 `.pdfcut` 文件。详见
+  [`MIGRATION.md`](MIGRATION.md)。
 
 ---
 
@@ -174,7 +177,7 @@ PDFCut.exe batch a.pdf b.pdf --template a4-2x2 --merge -o out
 对应文档与片段会被清理。
 
 **Q2：加密 PDF 打不开？**
-V2.0 不支持带密码的 PDF。请先用阅读器去掉密码再使用；批量处理会把它列入失败列表并继续。
+V2.2 不支持带密码的 PDF。请先用阅读器去掉密码再使用；批量处理会把它列入失败列表并继续。
 
 **Q3：为什么片段被裁掉了一部分？**
 片段被移动/放大后超出纸张页边时，导出会按纸张裁剪（状态栏会提示「超出页面 N 个」）。
@@ -185,7 +188,7 @@ V2.0 不支持带密码的 PDF。请先用阅读器去掉密码再使用；批�
 如果源文件本身是扫描件（纯图片），导出后也不会有文字层。
 
 **Q5：杀毒软件报“未知程序/误报”？**
-`PDFCut.exe` 是 PyInstaller 打包的单文件程序，未签名，部分杀软会误报。
+`PDFMosaic.exe` 是 PyInstaller 打包的单文件程序，未签名，部分杀软会误报。
 可以「添加信任」或从源码运行（见 README）。企业环境若禁止未知 exe，请联系管理员签名。
 
 **Q6：双击后很久没反应？**

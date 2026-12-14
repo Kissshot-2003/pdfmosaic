@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from typing import Callable
 
 from .engine import (
-    PdfCutError,
+    PdfMosaicError,
     Reporter,
     SourceDoc,
     close_sources,
@@ -105,7 +105,7 @@ def run_batch(
             reporter = Reporter(quiet=True)
             try:
                 src = open_source(os.path.abspath(path), "normalize", reporter)
-            except PdfCutError as exc:
+            except PdfMosaicError as exc:
                 item.error = str(exc)
             else:
                 if src.usable_count == 0:

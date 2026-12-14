@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from ..engine import PdfCutError, compose, document_stats, save_document
+from ..engine import PdfMosaicError, compose, document_stats, save_document
 from ..geometry import Grid, resolve_paper, target_rect
 from ..model import Fragment, FragmentSpec, Plan
 from .content import effective_clip
@@ -199,7 +199,7 @@ def export_pdf(plan: Plan, sources, output: str) -> dict:
 
     stats = document_stats(output)
     if stats["page_count"] != page_count:
-        raise PdfCutError(
+        raise PdfMosaicError(
             f"输出页数异常：写入 {page_count} 页，读回 {stats['page_count']} 页"
         )
     return stats

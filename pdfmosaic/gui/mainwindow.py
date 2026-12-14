@@ -39,7 +39,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..engine import (
-    PdfCutError,
+    PdfMosaicError,
     Reporter,
     SourceDoc,
     close_sources,
@@ -56,7 +56,14 @@ from .canvas import PageView
 from .export import build_grid, build_plan, export_pdf, overflow_count
 from .layout_preview import LayoutPreviewDialog
 from .preview import ExportPreviewDialog
-from .project import ProjectError, build_project, read_project, write_project
+from .project import (
+    EXTENSION as PROJECT_EXTENSION,
+    LEGACY_EXTENSION as LEGACY_PROJECT_EXTENSION,
+    ProjectError,
+    build_project,
+    read_project,
+    write_project,
+)
 from .relocate import MissingFilesDialog
 from .state import (
     ClipFragment,
@@ -67,8 +74,18 @@ from .state import (
 )
 from .thumbs import fragment_pixmap, safe_render_page
 
-APP_VERSION = "2.1.0"
-WINDOW_TITLE = "pdfcut V2.1"
+APP_VERSION = "2.2.0"
+WINDOW_TITLE = "PDFMosaic V2.2"
+
+
+def _as_project_path(path: str) -> str:
+    """把任意后缀的工程路径规范成 .pdfmosaic（旧 .pdfcut 也不覆盖原文件）。"""
+    if path.lower().endswith(PROJECT_EXTENSION):
+        return path
+    root, ext = os.path.splitext(path)
+    if ext.lower() == LEGACY_PROJECT_EXTENSION:
+        return root + PROJECT_EXTENSION
+    return path + PROJECT_EXTENSION
 
 HINT_TEXT = "打开 PDF（Ctrl+O 或拖入窗口）后，在页面上拖动框选片段"
 
@@ -350,7 +367,7 @@ class MainWindow(QMainWindow):
         self.act_close_all = QAction("关闭全部文档", self)
         self.act_quit = QAction("退出", self)
         self.act_quit.setShortcut(QKeySequence.StandardKey.Quit)
-        self.act_about = QAction("关于 pdfcut", self)
+        self.act_about = QAction("关于 PDFMosaic", self)
 
         menubar = self.menuBar()
 
@@ -786,7 +803,7 @@ class MainWindow(QMainWindow):
             reporter = Reporter(quiet=True)
             try:
                 source = open_source(path, "normalize", reporter)
-            except PdfCutError as exc:
+            except PdfMosaicError as exc:
                 errors.append(str(exc))
                 continue
 
@@ -1508,7 +1525,7 @@ class MainWindow(QMainWindow):
         """只渲染单页（临时 PDF），用于缩略图缓存未命中时。"""
         if not (0 <= page_index < len(plan.pages)):
             return QPixmap()
-        tmpdir = tempfile.mkdtemp(prefix="pdfcut-pagethumb-")
+        tmpdir = tempfile.mkdtemp(prefix="pdfmosaic-pagethumb-")
         try:
             pdf = os.path.join(tmpdir, "page.pdf")
             single = Plan(
@@ -2001,8 +2018,8 @@ class MainWindow(QMainWindow):
 
     def _default_project_path(self) -> str:
         if self.project_path:
-            return self.project_path
-        return os.path.join(os.getcwd(), "未命名.pdfcut")
+            return _as_project_path(self.project_path)
+        return os.path.join(os.getcwd(), "未命名.pdfmosaic")
 
     def save_project_dialog(self, force_new: bool = False) -> bool:
         if not self.documents:
@@ -2016,17 +2033,28 @@ class MainWindow(QMainWindow):
             return False
 
         path = None if force_new else self.project_path
+        if path and path.lower().endswith(LEGACY_PROJECT_EXTENSION):
+            # V2.2：旧工程另存为 .pdfmosaic，不覆盖原 .pdfcut 文件
+            new_path = _as_project_path(path)
+            QMessageBox.information(
+                self,
+                "旧工程另存为",
+                f"该工程是更名前保存的 .pdfcut 文件。\n"
+                f"将另存为：{os.path.basename(new_path)}\n（原文件保持不变）",
+            )
+            path = new_path
+        elif path and not path.lower().endswith(PROJECT_EXTENSION):
+            path = _as_project_path(path)
         if not path:
             path, _ = QFileDialog.getSaveFileName(
                 self,
                 "保存工程",
                 self._default_project_path(),
-                "pdfcut 工程 (*.pdfcut)",
+                "PDFMosaic 工程 (*.pdfmosaic)",
             )
             if not path:
                 return False
-            if not path.lower().endswith(".pdfcut"):
-                path += ".pdfcut"
+            path = _as_project_path(path)
         try:
             self.save_project_to(path)
         except (ProjectError, OSError) as exc:
@@ -2071,7 +2099,8 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard("打开工程"):
             return
         path, _ = QFileDialog.getOpenFileName(
-            self, "打开工程", os.getcwd(), "pdfcut 工程 (*.pdfcut)"
+            self, "打开工程", os.getcwd(),
+            "PDFMosaic 工程 (*.pdfmosaic *.pdfcut)"
         )
         if path:
             self.load_project(path)
@@ -2130,7 +2159,7 @@ class MainWindow(QMainWindow):
             reporter = Reporter(quiet=True)
             try:
                 source = open_source(os.path.abspath(path), "normalize", reporter)
-            except PdfCutError as exc:
+            except PdfMosaicError as exc:
                 skipped.append(f"{path}：{exc}")
                 matched.append(None)
                 continue
@@ -2305,9 +2334,16 @@ class MainWindow(QMainWindow):
                 message.append("其他提示：\n" + "\n".join(warnings[:10]))
             QMessageBox.warning(self, "工程已打开（部分内容缺失）", "\n\n".join(message))
         else:
-            self.statusBar().showMessage(
-                f"工程已打开：{project.path}（{len(fragments)} 个片段）", 6000
-            )
+            if project.legacy:
+                self.statusBar().showMessage(
+                    f"已打开旧版 .pdfcut 工程：{project.path}"
+                    "（保存时将另存为 .pdfmosaic，原文件不变）",
+                    8000,
+                )
+            else:
+                self.statusBar().showMessage(
+                    f"工程已打开：{project.path}（{len(fragments)} 个片段）", 6000
+                )
         return True
 
     # ------------------------------------------------------------------ 导出/预览
@@ -2318,7 +2354,7 @@ class MainWindow(QMainWindow):
         if grid is None:
             raise ParameterError("版式参数不合法，请先修正右侧提示")
         if not self.store.pages:
-            raise PdfCutError("没有输出页可导出")
+            raise PdfMosaicError("没有输出页可导出")
         plan, conflicts = self._plan_and_conflicts()
         stats = export_pdf(plan, [d.source for d in self.documents], path)
         self._update_title()
@@ -2342,7 +2378,7 @@ class MainWindow(QMainWindow):
             )
             return
 
-        suggested = os.path.join(os.getcwd(), "pdfcut-v15.pdf")
+        suggested = os.path.join(os.getcwd(), "PDFMosaic-v15.pdf")
         path, _ = QFileDialog.getSaveFileName(
             self, "导出 PDF", suggested, "PDF 文件 (*.pdf)"
         )
@@ -2353,7 +2389,7 @@ class MainWindow(QMainWindow):
 
         try:
             stats = self.export_to(path)
-        except (PdfCutError, ParameterError) as exc:
+        except (PdfMosaicError, ParameterError) as exc:
             QMessageBox.critical(self, "导出失败", str(exc))
             return
 
@@ -2527,8 +2563,8 @@ class MainWindow(QMainWindow):
 
         QMessageBox.about(
             self,
-            "关于 pdfcut",
-            f"pdfcut {APP_VERSION}\n\n"
+            "关于 PDFMosaic",
+            f"PDFMosaic {APP_VERSION}\n\n"
             "块级切割重组：框选矩形 → 按网格重排到新纸张，全程矢量复制、不栅格化。\n"
             "支持页内偏移/缩放、显式输出页、模板、批量处理与工程文件。\n\n"
             f"PyMuPDF {fitz.version[0]}（MuPDF {fitz.version[1]}）\n"
@@ -2543,7 +2579,8 @@ class MainWindow(QMainWindow):
         if any(
             u.isLocalFile()
             and (u.toLocalFile().lower().endswith(".pdf")
-                 or u.toLocalFile().lower().endswith(".pdfcut"))
+                 or u.toLocalFile().lower().endswith(PROJECT_EXTENSION)
+                 or u.toLocalFile().lower().endswith(LEGACY_PROJECT_EXTENSION))
             for u in urls
         ):
             event.acceptProposedAction()
@@ -2557,7 +2594,7 @@ class MainWindow(QMainWindow):
             path = url.toLocalFile()
             if path.lower().endswith(".pdf"):
                 pdfs.append(path)
-            elif path.lower().endswith(".pdfcut"):
+            elif path.lower().endswith((PROJECT_EXTENSION, LEGACY_PROJECT_EXTENSION)):
                 projects.append(path)
         if projects:
             if self._confirm_discard("打开工程"):

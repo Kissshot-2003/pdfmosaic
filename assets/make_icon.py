@@ -1,4 +1,4 @@
-"""生成应用图标 assets/PDFCut.ico（切割意象：纸张 + 虚线十字 + 四块内容）。
+"""生成应用图标 assets/PDFMosaic.ico（切割意象：纸张 + 虚线十字 + 四块内容）。
 
 用法：python assets/make_icon.py
 """
@@ -52,8 +52,8 @@ def draw_icon() -> Image.Image:
 def main() -> None:
     os.makedirs(ASSETS, exist_ok=True)
     img = draw_icon()
-    png_path = os.path.join(ASSETS, "PDFCut.png")
-    ico_path = os.path.join(ASSETS, "PDFCut.ico")
+    png_path = os.path.join(ASSETS, "PDFMosaic.png")
+    ico_path = os.path.join(ASSETS, "PDFMosaic.ico")
     img.save(png_path)
     img.save(
         ico_path,

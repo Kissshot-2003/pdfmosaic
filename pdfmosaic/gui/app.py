@@ -31,7 +31,7 @@ def resource_path(name: str) -> str:
 
 
 def app_icon() -> QIcon:
-    path = resource_path(os.path.join("assets", "PDFCut.ico"))
+    path = resource_path(os.path.join("assets", "PDFMosaic.ico"))
     return QIcon(path) if os.path.isfile(path) else QIcon()
 
 
@@ -54,14 +54,26 @@ def create_app(argv: list[str] | None = None) -> QApplication:
     app = QApplication.instance()
     if app is None:
         app = QApplication(list(argv) if argv is not None else sys.argv[:1])
-    app.setApplicationName("pdfcut")
-    app.setApplicationVersion("2.1.0")
+    app.setApplicationName("PDFMosaic")
+    app.setApplicationVersion("2.2.0")
     app.setStyle("Fusion")
     icon = app_icon()
     if not icon.isNull():
         app.setWindowIcon(icon)
     _install_ui_font(app)
     return app
+
+
+def open_paths(window, paths: list[str] | None) -> None:
+    """按扩展名打开：工程文件走 load_project，其余按 PDF 打开。"""
+    if not paths:
+        return
+    projects = [p for p in paths if p.lower().endswith((".pdfmosaic", ".pdfcut"))]
+    pdfs = [p for p in paths if p not in projects]
+    if projects:
+        window.load_project(projects[0])
+    if pdfs:
+        window.load_files(pdfs)
 
 
 def create_window(
@@ -72,8 +84,7 @@ def create_window(
     window = MainWindow()
     window.setWindowIcon(app.windowIcon())
     window.resize(*size)
-    if paths:
-        window.load_files(list(paths))
+    open_paths(window, paths)
     return app, window
 
 
@@ -81,8 +92,7 @@ def run(paths: list[str] | None = None) -> int:
     app = create_app()
     window = MainWindow()
     window.setWindowIcon(app.windowIcon())
-    if paths:
-        window.load_files(list(paths))
+    open_paths(window, paths)
     window.show()
     window.raise_()
     return app.exec()

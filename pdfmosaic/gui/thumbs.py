@@ -14,7 +14,7 @@ import fitz
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QImage, QPainter, QPixmap
 
-from ..engine import SourceDoc, PdfCutError
+from ..engine import SourceDoc, PdfMosaicError
 from .content import effective_clip
 from .state import ClipFragment, PageRef
 
@@ -151,7 +151,7 @@ def page_pixmap(source: SourceDoc, page: PageRef, dpi: int = 150) -> QPixmap:
     """把归一化页渲染成位图（仅用于显示；失败时返回占位图）。"""
     work = source.work
     if not (0 <= page.work_page_no < work.page_count):
-        raise PdfCutError(f"页面不存在：{source.path} 第{page.page_index + 1}页")
+        raise PdfMosaicError(f"页面不存在：{source.path} 第{page.page_index + 1}页")
     return safe_render_page(work[page.work_page_no], dpi=dpi).pixmap
 
 

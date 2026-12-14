@@ -8,8 +8,8 @@
     out/gui-v17-dup.pdf        复制页 → 2 页
     out/gui-v17-blank.pdf      插入空白页 → 2 页（第 2 页空白）
     out/gui-v17-move.pdf       片段换页后导出
-    out/gui-smoke.pdfcut       验收工程（schema 2，含 pages）
-    out/gui-legacy.pdfcut      模拟 schema 1 旧工程
+    out/gui-smoke.pdfmosaic       验收工程（schema 2，含 pages）
+    out/gui-legacy.pdfmosaic      模拟 schema 1 旧工程
     out/gui-main.png           主窗口截图
 """
 
@@ -50,9 +50,9 @@ from PySide6.QtGui import QDragEnterEvent, QDropEvent  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QMessageBox, QTreeWidgetItemIterator  # noqa: E402
 
-from pdfcut.gui.app import create_window  # noqa: E402
-from pdfcut.gui.layout_preview import LayoutPreviewDialog  # noqa: E402
-from pdfcut.gui.thumbs import MAX_PIXELS, page_pixmap, safe_render_page  # noqa: E402
+from pdfmosaic.gui.app import create_window  # noqa: E402
+from pdfmosaic.gui.layout_preview import LayoutPreviewDialog  # noqa: E402
+from pdfmosaic.gui.thumbs import MAX_PIXELS, page_pixmap, safe_render_page  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "out")
@@ -218,7 +218,7 @@ def main() -> int:
     check(len(win.documents) == 2, "加载 2 个文件", f"实际 {len(win.documents)}")
     pages_total = sum(len(d.pages) for d in win.documents)
     check(pages_total == 3, "可用页数 3", f"实际 {pages_total}")
-    check(win.windowTitle().startswith("pdfcut V2.1"), "窗口标题", win.windowTitle())
+    check(win.windowTitle().startswith("PDFMosaic V2.2"), "窗口标题", win.windowTitle())
 
     # 2) 框选 3 个片段
     page = win.documents[0].pages[0]
@@ -264,7 +264,7 @@ def main() -> int:
         win.frag_list.item(find_index(win, uids[1])).text().splitlines()[-1],
     )
 
-    from pdfcut.gui.thumbs import fragment_pixmap  # noqa: PLC0415
+    from pdfmosaic.gui.thumbs import fragment_pixmap  # noqa: PLC0415
 
     doc0 = win.documents[frag1.page.doc_uid].source
     thumb0 = fragment_pixmap(doc0, frag1.with_rotate(0), width=72)
@@ -551,7 +551,7 @@ def main() -> int:
     win.select_page(extra_page)
     win.canvas.set_zoom_scale(1.3)
     app.processEvents()
-    project_path = os.path.join(OUT, "gui-smoke.pdfcut")
+    project_path = os.path.join(OUT, "gui-smoke.pdfmosaic")
     saved = win.save_project_to(project_path)
     check(os.path.isfile(saved), "工程文件已保存", saved)
     raw = json.load(open(saved, encoding="utf-8"))
@@ -595,7 +595,7 @@ def main() -> int:
     )
     check(layout_after == layout_before, "版式恢复", str(layout_after))
     check(
-        win.windowTitle().startswith("pdfcut V2.1 — 工程 gui-smoke.pdfcut"),
+        win.windowTitle().startswith("PDFMosaic V2.2 — 工程 gui-smoke.pdfmosaic"),
         "标题显示工程文件名",
         win.windowTitle(),
     )
@@ -667,7 +667,7 @@ def main() -> int:
     broken = json.load(open(project_path, encoding="utf-8"))
     broken["sources"][0]["path"] = os.path.join(OUT, "不存在的文件.pdf")
     broken["sources"][0]["relative"] = None
-    missing_path = os.path.join(OUT, "gui-missing.pdfcut")
+    missing_path = os.path.join(OUT, "gui-missing.pdfmosaic")
     with open(missing_path, "w", encoding="utf-8") as fh:
         json.dump(broken, fh, ensure_ascii=False, indent=2)
     ok = win.load_project(missing_path, relocator=lambda missing: {})
@@ -690,7 +690,7 @@ def main() -> int:
     check(len(win.store) == before_count + 1, "鼠标拖拽框选（真实事件链）", f"{len(win.store)}")
 
     # 17) 缺文件重新定位
-    relocate_path = os.path.join(OUT, "gui-relocate.pdfcut")
+    relocate_path = os.path.join(OUT, "gui-relocate.pdfmosaic")
     broken2 = json.load(open(project_path, encoding="utf-8"))
     broken2["sources"][0]["path"] = os.path.join(OUT, "missing-sample.pdf")
     broken2["sources"][0]["relative"] = None
@@ -710,7 +710,7 @@ def main() -> int:
         "取消定位 → 跳过缺失文档并清理片段",
     )
 
-    from pdfcut.gui.relocate import match_by_basename  # noqa: PLC0415
+    from pdfmosaic.gui.relocate import match_by_basename  # noqa: PLC0415
 
     resolved = match_by_basename([(0, "A/sample.pdf"), (1, "C/sample.pdf")], {}, 0, sample)
     check(1 in resolved and resolved[1] == sample, "同 basename 自动匹配其它缺失项")
@@ -853,7 +853,7 @@ def main() -> int:
     legacy = json.load(open(project_path, encoding="utf-8"))
     legacy["schemaVersion"] = 1
     legacy.pop("pages", None)
-    legacy_path = os.path.join(OUT, "gui-legacy.pdfcut")
+    legacy_path = os.path.join(OUT, "gui-legacy.pdfmosaic")
     with open(legacy_path, "w", encoding="utf-8") as fh:
         json.dump(legacy, fh, ensure_ascii=False, indent=2)
     ok = win.load_project(legacy_path, relocator=lambda missing: {})
@@ -906,7 +906,7 @@ def main() -> int:
     check([p.page_index for p in doc_a.pages] == pages_before, "撤销源页排序")
 
     # 23) 模板：内置与应用、自定义读写
-    from pdfcut.templates import load_template, save_template  # noqa: PLC0415
+    from pdfmosaic.templates import load_template, save_template  # noqa: PLC0415
 
     names = {template.name for template in win._templates}
     check(
@@ -945,7 +945,7 @@ def main() -> int:
     )
 
     # 24) GUI 批量对话框（2 成功 / 2 失败）
-    from pdfcut.gui.batch_dialog import BatchDialog  # noqa: PLC0415
+    from pdfmosaic.gui.batch_dialog import BatchDialog  # noqa: PLC0415
 
     dialog = BatchDialog(win._templates, win._layout_grid, (2, 2), win)
     dialog.add_paths(
@@ -975,8 +975,8 @@ def main() -> int:
     dialog.close()
 
     # 25) 片段偏移/缩放属性 + 导出 bbox + 越界裁剪
-    from pdfcut.geometry import target_rect  # noqa: PLC0415
-    from pdfcut.gui.export import overflow_count  # noqa: PLC0415
+    from pdfmosaic.geometry import target_rect  # noqa: PLC0415
+    from pdfmosaic.gui.export import overflow_count  # noqa: PLC0415
 
     win.load_project(project_path)
     app.processEvents()
@@ -1195,7 +1195,7 @@ def main() -> int:
     win.spin_scale.setValue(1.2)
     win._apply_transform_from_spins()
     app.processEvents()
-    v19_project = os.path.join(OUT, "gui-v19.pdfcut")
+    v19_project = os.path.join(OUT, "gui-v19.pdfmosaic")
     win.save_project_to(v19_project)
     raw_v3 = json.load(open(v19_project, encoding="utf-8"))
     check(raw_v3["schemaVersion"] == 3, "工程 schemaVersion=3", str(raw_v3["schemaVersion"]))
@@ -1225,7 +1225,7 @@ def main() -> int:
         entry.pop("offset_dx", None)
         entry.pop("offset_dy", None)
         entry.pop("scale", None)
-    legacy2_path = os.path.join(OUT, "gui-v19-legacy2.pdfcut")
+    legacy2_path = os.path.join(OUT, "gui-v19-legacy2.pdfmosaic")
     with open(legacy2_path, "w", encoding="utf-8") as fh:
         json.dump(legacy2, fh, ensure_ascii=False, indent=2)
     win.load_project(legacy2_path, relocator=lambda missing: {})
@@ -1523,6 +1523,56 @@ def main() -> int:
         "无法显示页面" in win.statusBar().currentMessage(),
         "H2 异常路径有状态栏提示",
         win.statusBar().currentMessage(),
+    )
+
+    win.dirty = False
+    win._reset_workspace()
+    app.processEvents()
+
+    # 32) V2.2 更名：旧 .pdfcut 工程可读，保存时另存为 .pdfmosaic 且不覆盖原文件
+    from pdfmosaic.gui.mainwindow import _as_project_path  # noqa: PLC0415
+
+    old_raw = json.load(open(project_path, encoding="utf-8"))
+    old_raw["app"] = "pdfcut"
+    old_raw["appVersion"] = "2.0.0"
+    legacy_project = os.path.join(OUT, "gui-smoke.pdfcut")
+    with open(legacy_project, "w", encoding="utf-8") as fh:
+        json.dump(old_raw, fh, ensure_ascii=False, indent=2)
+    legacy_size = os.path.getsize(legacy_project)
+    ok = win.load_project(legacy_project)
+    app.processEvents()
+    check(ok, "V2.2 打开旧 .pdfcut 工程")
+    check(len(win.store) > 0, "V2.2 旧工程片段已恢复", str(len(win.store)))
+    check(
+        "旧版 .pdfcut" in win.statusBar().currentMessage(),
+        "V2.2 旧工程状态栏提示另存",
+        win.statusBar().currentMessage(),
+    )
+    legacy_state = document_key(win)
+
+    migrated = _as_project_path(legacy_project)
+    check(
+        migrated.lower().endswith(".pdfmosaic")
+        and migrated.lower().endswith("gui-smoke.pdfmosaic"),
+        "V2.2 保存路径规范为 .pdfmosaic",
+        migrated,
+    )
+    win.save_project_to(migrated)
+    check(
+        os.path.getsize(legacy_project) == legacy_size,
+        "V2.2 旧 .pdfcut 未被覆盖",
+    )
+    new_raw = json.load(open(migrated, encoding="utf-8"))
+    check(
+        new_raw.get("app") == "pdfmosaic" and new_raw.get("appVersion") == "2.2.0",
+        "V2.2 工程写 app=pdfmosaic / appVersion=2.2.0",
+        f"app={new_raw.get('app')} ver={new_raw.get('appVersion')}",
+    )
+    ok = win.load_project(migrated)
+    app.processEvents()
+    check(
+        ok and document_key(win) == legacy_state,
+        "V2.2 重开 .pdfmosaic 后状态一致",
     )
 
     win.dirty = False

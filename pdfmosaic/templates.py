@@ -34,9 +34,9 @@ def builtin_dir() -> str:
 
 
 def user_dir() -> str:
-    """用户模板目录：%APPDATA%\\pdfcut\\templates 或 ~/.pdfcut/templates。"""
+    """用户模板目录：%APPDATA%\\pdfmosaic\\templates 或 ~/.pdfmosaic/templates。"""
     base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    return os.path.join(base, "pdfcut", "templates")
+    return os.path.join(base, "pdfmosaic", "templates")
 
 
 @dataclass(frozen=True)

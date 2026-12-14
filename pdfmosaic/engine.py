@@ -13,7 +13,7 @@ from .model import Plan
 from .planning import SourceInfo
 
 
-class PdfCutError(RuntimeError):
+class PdfMosaicError(RuntimeError):
     """可预期的处理错误（参数之外），CLI 会打印成一行中文错误。"""
 
 
@@ -79,18 +79,18 @@ class SourceDoc:
 
 def _open_document(path: str) -> fitz.Document:
     if not os.path.isfile(path):
-        raise PdfCutError(f"文件不存在：{path}")
+        raise PdfMosaicError(f"文件不存在：{path}")
     try:
         doc = fitz.open(path)
     except Exception as exc:  # noqa: BLE001 - 底层异常统一转成可读错误
-        raise PdfCutError(f"无法打开 PDF（可能损坏或不是 PDF）：{path}（{exc}）") from exc
+        raise PdfMosaicError(f"无法打开 PDF（可能损坏或不是 PDF）：{path}（{exc}）") from exc
     if doc.needs_pass:
         if not doc.authenticate(""):
             doc.close()
-            raise PdfCutError(f"PDF 需要密码，V0 不支持加密文档：{path}")
+            raise PdfMosaicError(f"PDF 需要密码，V0 不支持加密文档：{path}")
     if doc.page_count == 0:
         doc.close()
-        raise PdfCutError(f"PDF 没有任何页面：{path}")
+        raise PdfMosaicError(f"PDF 没有任何页面：{path}")
     return doc
 
 
@@ -121,7 +121,7 @@ def open_source(path: str, rotation: str = "normalize", reporter: Reporter | Non
         except Exception as exc:  # noqa: BLE001
             doc.close()
             work.close()
-            raise PdfCutError(f"归一化复制失败：{path}（{exc}）") from exc
+            raise PdfMosaicError(f"归一化复制失败：{path}（{exc}）") from exc
 
     for pno in range(doc.page_count):
         page = doc[pno]
@@ -176,7 +176,7 @@ def open_source(path: str, rotation: str = "normalize", reporter: Reporter | Non
     if rotation != "raw" and src.usable_count == 0:
         doc.close()
         work.close()
-        raise PdfCutError(f"没有任何页可以处理（全部跳过或归一化失败）：{path}")
+        raise PdfMosaicError(f"没有任何页可以处理（全部跳过或归一化失败）：{path}")
 
     if src.annot_pages and rep:
         pages = "、".join(str(p + 1) for p in src.annot_pages[:8])
@@ -211,7 +211,7 @@ def compose(plan: Plan, sources: list[SourceDoc], on_overflow=None) -> fitz.Docu
             src = sources[spec.doc_index]
             work_pno = src.work_page_no(spec.page_index)
             if work_pno < 0:
-                raise PdfCutError(f"片段引用了不可用的页面：{spec.label()}")
+                raise PdfMosaicError(f"片段引用了不可用的页面：{spec.label()}")
             cell = grid.cell_rect(frag.row, frag.col)
             target = target_rect(
                 cell,
@@ -247,15 +247,15 @@ def compose(plan: Plan, sources: list[SourceDoc], on_overflow=None) -> fitz.Docu
                     rotate=spec.rotate,
                 )
             except Exception as exc:  # noqa: BLE001
-                raise PdfCutError(
+                raise PdfMosaicError(
                     f"放置片段失败（输出第{page_no + 1}页 单元格 "
                     f"({frag.row},{frag.col})，{spec.label()}）：{exc}"
                 ) from exc
     out.set_metadata(
         {
-            "title": "pdfcut output",
-            "producer": "pdfcut V0 (PyMuPDF)",
-            "creator": "pdfcut V0",
+            "title": "PDFMosaic output",
+            "producer": "PDFMosaic V0 (PyMuPDF)",
+            "creator": "PDFMosaic V0",
         }
     )
     return out
@@ -268,7 +268,7 @@ def save_document(doc: fitz.Document, output: str) -> None:
     try:
         doc.save(output, garbage=4, deflate=True)
     except Exception as exc:  # noqa: BLE001
-        raise PdfCutError(f"写入输出文件失败：{output}（{exc}）") from exc
+        raise PdfMosaicError(f"写入输出文件失败：{output}（{exc}）") from exc
 
 
 def document_stats(path: str, text_preview: int = 80) -> dict:
@@ -311,7 +311,7 @@ def render_preview(pdf_path: str, out_png: str, pages: list[int] | None = None, 
         ext = ext or ".png"
         for pno in targets:
             if not (1 <= pno <= doc.page_count):
-                raise PdfCutError(
+                raise PdfMosaicError(
                     f"预览页码 {pno} 超出范围：{pdf_path} 共 {doc.page_count} 页"
                 )
             page = doc[pno - 1]
@@ -328,7 +328,7 @@ def render_preview(pdf_path: str, out_png: str, pages: list[int] | None = None, 
 
 
 __all__ = [
-    "PdfCutError",
+    "PdfMosaicError",
     "Reporter",
     "SourceDoc",
     "open_source",

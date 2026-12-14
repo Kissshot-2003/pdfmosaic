@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from ..engine import PdfCutError, render_preview
+from ..engine import PdfMosaicError, render_preview
 from ..geometry import Grid
 
 
@@ -33,7 +33,7 @@ class ExportPreviewDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("导出完成")
         self.resize(720, 860)
-        self._tmpdir = tempfile.mkdtemp(prefix="pdfcut-v1-")
+        self._tmpdir = tempfile.mkdtemp(prefix="pdfmosaic-v1-")
         self._output_path = output_path
 
         layout = QVBoxLayout(self)
@@ -58,7 +58,7 @@ class ExportPreviewDialog(QDialog):
                 preview.setPixmap(
                     pix.scaledToHeight(520, Qt.SmoothTransformation)
                 )
-        except PdfCutError as exc:  # 预览失败不影响导出结果
+        except PdfMosaicError as exc:  # 预览失败不影响导出结果
             preview.setText(f"预览渲染失败：{exc}")
         layout.addWidget(preview, 1)
 

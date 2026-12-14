@@ -1,4 +1,4 @@
-"""``python -m pdfcut`` 入口。"""
+"""``python -m pdfmosaic`` 入口。"""
 
 import sys
 

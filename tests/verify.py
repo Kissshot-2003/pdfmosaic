@@ -1,7 +1,7 @@
 """输出自检：验证页数、纸张尺寸、文字保真、单元格对齐、未栅格化。
 
 用法：
-    python -m pdfcut cut samples/sample.pdf --cut 2x2 --layout 2x2 --paper A4 \
+    python -m pdfmosaic cut samples/sample.pdf --cut 2x2 --layout 2x2 --paper A4 \
         -o out/sample-2x2-A4.pdf --dump-plan out/sample-2x2-A4.plan.json
     python tests/verify.py --output out/sample-2x2-A4.pdf \
         --plan out/sample-2x2-A4.plan.json
@@ -54,8 +54,8 @@ def setup_console() -> None:
 
 setup_console()
 
-from pdfcut.engine import Reporter, close_sources, open_source  # noqa: E402
-from pdfcut.geometry import Grid, parse_dimension  # noqa: E402
+from pdfmosaic.engine import Reporter, close_sources, open_source  # noqa: E402
+from pdfmosaic.geometry import Grid, parse_dimension  # noqa: E402
 
 PASS = "PASS"
 FAIL = "FAIL"
@@ -174,7 +174,7 @@ def band_overflow(
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="pdfcut 输出自检")
+    ap = argparse.ArgumentParser(description="pdfmosaic 输出自检")
     ap.add_argument("--output", required=True, help="待检查的输出 PDF")
     ap.add_argument("--plan", required=True, help="--dump-plan 生成的规划 JSON")
     ap.add_argument("--min-ratio", type=float, default=0.95, help="文字相似度阈值（默认 0.95）")

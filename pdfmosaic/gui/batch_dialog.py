@@ -1,4 +1,4 @@
-"""批量处理对话框：多文件 + 模板 + 合并选项，调用 :func:`pdfcut.batch.run_batch`。"""
+"""批量处理对话框：多文件 + 模板 + 合并选项，调用 :func:`pdfmosaic.batch.run_batch`。"""
 
 from __future__ import annotations
 

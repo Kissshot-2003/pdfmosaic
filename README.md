@@ -1,21 +1,23 @@
-# pdfcut —— PDF 块级切割重组工具（V2.1）
+# PDFMosaic —— PDF 块级切割重组工具（V2.2）
 
 把 PDF 页面切成若干矩形块，再按网格重新排到新的纸张上，导出新的 PDF。
 **全程矢量复制，不栅格化**：文字仍可提取/搜索，线条仍是矢量路径，图片保持原始对象。
 
-> **直接运行（Windows）**：双击 [`dist\PDFCut.exe`](dist/PDFCut.exe) 打开图形界面（单文件、无需安装）。
-> 第一次使用请看 **[用户指南](docs/USER-GUIDE.md)**；命令行示例：`PDFCut.exe batch a.pdf b.pdf --template a4-2x2 -o out`。
-> 从源码运行：`python -m pdfcut gui`。
+> **直接运行（Windows）**：双击 [`dist\PDFMosaic.exe`](dist/PDFMosaic.exe) 打开图形界面（单文件、无需安装）。
+> 第一次使用请看 **[用户指南](docs/USER-GUIDE.md)**；命令行示例：`PDFMosaic.exe batch a.pdf b.pdf --template a4-2x2 -o out`。
+> 从源码运行：`python -m pdfmosaic gui`。
 
 - **V0（CLI）**：均分切割 / JSON 自定义矩形，批量处理，可脚本化；
 - **V1（GUI）**：PySide6 桌面界面，**框选任意矩形** + 固定网格排版，实时预览与导出；
-- **V1.5（GUI）**：工程文件（`.pdfcut`）、移除文档（可撤销）、片段旋转、手动目标格、拼版预览；
+- **V1.5（GUI）**：工程文件（`.pdfcut`，V2.2 起改为 `.pdfmosaic`）、移除文档（可撤销）、片段旋转、手动目标格、拼版预览；
 - **V1.6（GUI）**：**片段可拖动/8 手柄缩放**、方向键微调、**吸附**、**旋转后裁剪留白**、缺文件重新定位；
 - **V1.7（GUI）**：**显式输出页**——复制页、插入空白页、删除/排序、片段换页、源页拖动排序；
 - **V1.8**：版式模板（内置 5 个）、GUI/CLI 批量切割、合并输出；
 - **V1.9**：**页内微调**——片段偏移/缩放、可编辑拼版预览（拖动/角缩放/吸附/双击重置）、越界裁剪；
 - **V2.0**：**打包为单文件 `PDFCut.exe`**（无控制台，支持子命令透传）、应用图标、用户指南。
 - **V2.1**：修复旋转页归一化丢内容（B1）；版式进入撤销/重做历史（H1）；超大页面渲染保护（H2）。
+- **V2.2**：更名 **PDFMosaic**（原 PDFCut）；工程扩展名 `.pdfmosaic`（旧 `.pdfcut` 可读、另存不覆盖），
+  版本 2.2.0；旧命令/旧工程过渡见 [`docs/MIGRATION.md`](docs/MIGRATION.md)。
 
 ```
 输入：A 页 + B 页           框选/切割               按 2x2 网格重排到 A4
@@ -54,8 +56,8 @@ python -m pip install "PyMuPDF>=1.28.0"
 python -m pip install "PySide6>=6.6"     # 只用 CLI 时不需要
 ```
 
-本项目不需要安装成包：在项目根目录直接 `python -m pdfcut ...` 或 `python pdfcut.py ...`。
-`python -m pdfcut gui` 会延迟导入 PySide6，未安装时 CLI 其它子命令照常可用。
+本项目不需要安装成包：在项目根目录直接 `python -m pdfmosaic ...` 或 `python pdfmosaic.py ...`。
+`python -m pdfmosaic gui` 会延迟导入 PySide6，未安装时 CLI 其它子命令照常可用。
 
 ## 3. 快速开始
 
@@ -64,7 +66,7 @@ python -m pip install "PySide6>=6.6"     # 只用 CLI 时不需要
 python tests/make_sample.py
 
 # 1) 每页切成 2x2，再按 2x2 排到 A4（8 个片段 → 2 页）
-python -m pdfcut cut samples\sample.pdf --cut 2x2 --layout 2x2 --paper A4 `
+python -m pdfmosaic cut samples\sample.pdf --cut 2x2 --layout 2x2 --paper A4 `
     --margin 24 --gap 8 -o out\sample-2x2-A4.pdf `
     --dump-plan out\sample-2x2-A4.plan.json --preview out\preview-2x2-A4-p1.png
 
@@ -72,10 +74,10 @@ python -m pdfcut cut samples\sample.pdf --cut 2x2 --layout 2x2 --paper A4 `
 python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.plan.json
 
 # 3) 把第 1 页渲染成 PNG 看效果
-python -m pdfcut preview out\sample-2x2-A4.pdf -o out\preview.png --dpi 110
+python -m pdfmosaic preview out\sample-2x2-A4.pdf -o out\preview.png --dpi 110
 
 # 4) 查看 PDF 概况
-python -m pdfcut info out\sample-2x2-A4.pdf
+python -m pdfmosaic info out\sample-2x2-A4.pdf
 ```
 
 实际输出（本机实测）：
@@ -96,8 +98,8 @@ python -m pdfcut info out\sample-2x2-A4.pdf
 ## 4. 图形界面（V1.9）
 
 ```powershell
-python -m pdfcut gui                          # 空白启动
-python -m pdfcut gui samples\sample.pdf samples\extra.pdf   # 直接加载
+python -m pdfmosaic gui                          # 空白启动
+python -m pdfmosaic gui samples\sample.pdf samples\extra.pdf   # 直接加载
 ```
 
 ![V1.9 主窗口](docs/gui-main.png)
@@ -129,7 +131,7 @@ python -m pdfcut gui samples\sample.pdf samples\extra.pdf   # 直接加载
 13. 选纸张、网格行列、边距、间距 —— 面板实时显示单元格尺寸、预计页数与页面数；版式改动同样进入撤销栈，
     `Ctrl+Z` 会连同片段一起回到改动前的版式（连续调整合并为一步），`Ctrl+Shift+Z` 重做；
 14. `预览拼版`（Ctrl+P）→ **可编辑预览**（拖动/缩放/重置），确认后导出；`导出 PDF`（Ctrl+E）→ 第 1 页预览与统计；
-15. `保存工程`（Ctrl+S）/`打开工程`（Ctrl+Shift+O）→ `.pdfcut`；缺文件时可逐个重新定位。
+15. `保存工程`（Ctrl+S）/`打开工程`（Ctrl+Shift+O）→ `.pdfmosaic`；缺文件时可逐个重新定位。
 
 ### 快捷键
 
@@ -137,7 +139,7 @@ python -m pdfcut gui samples\sample.pdf samples\extra.pdf   # 直接加载
 | --- | --- |
 | `Ctrl+O` | 打开 PDF |
 | `Ctrl+B` | 批量处理 |
-| `Ctrl+Shift+O` | 打开工程（`.pdfcut`） |
+| `Ctrl+Shift+O` | 打开工程（`.pdfmosaic`） |
 | `Ctrl+S` / `Ctrl+Shift+S` | 保存工程 / 工程另存为 |
 | `Ctrl+E` | 导出 PDF |
 | `Ctrl+P` | 预览拼版（可编辑） |
@@ -179,7 +181,7 @@ python -m pdfcut gui samples\sample.pdf samples\extra.pdf   # 直接加载
 
 - `cut` 可选，缺省 = `rows × cols`；
 - `trim` / `snap` 作为 GUI 的默认值（`trim` 只影响新建片段）；
-- 用户模板保存在 `%APPDATA%\pdfcut\templates`；同名时用户模板覆盖内置。
+- 用户模板保存在 `%APPDATA%\pdfmosaic\templates`；同名时用户模板覆盖内置。
 
 ### 批量处理
 
@@ -261,13 +263,13 @@ python -m pdfcut gui samples\sample.pdf samples\extra.pdf   # 直接加载
 [`docs/VERIFY-V1.6.md`](docs/VERIFY-V1.6.md)、[`docs/VERIFY-V1.7.md`](docs/VERIFY-V1.7.md)、
 [`docs/VERIFY-V1.8.md`](docs/VERIFY-V1.8.md)、[`docs/VERIFY-V1.9.md`](docs/VERIFY-V1.9.md)。
 
-### 工程文件（`.pdfcut`）
+### 工程文件（`.pdfmosaic`）
 
 ```json
 {
   "schemaVersion": 3,
-  "app": "pdfcut",
-  "appVersion": "1.9.0",
+  "app": "pdfmosaic",
+  "appVersion": "2.2.0",
   "layout": {"paper": "A4", "rows": 2, "cols": 2, "margin": 24.0, "gap": 8.0},
   "snap": true,
   "view": {"path": "D:\\work\\a.pdf", "page": 1, "zoom": 1.3},
@@ -295,6 +297,8 @@ python -m pdfcut gui samples\sample.pdf samples\extra.pdf   # 直接加载
   保存统一写 schema 3；
 - 源文件缺失/损坏 → 弹出重新定位对话框（可跳过）；片段引用失效、格越界、同格重复 → 跳过并提示；
   `schemaVersion` 不支持则直接报错。
+- **V2.2 兼容**：旧 `.pdfcut` 工程（`app` 为 `pdfcut`）可直接打开；保存时另存为 `.pdfmosaic`，
+  不覆盖原文件。迁移说明见 [`docs/MIGRATION.md`](docs/MIGRATION.md)。
 
 ### 目标格规则
 
@@ -308,7 +312,7 @@ python -m pdfcut gui samples\sample.pdf samples\extra.pdf   # 直接加载
 ### 5.1 `cut`：切割并重排
 
 ```
-python -m pdfcut cut [输入PDF ...] [选项] -o 输出.pdf
+python -m pdfmosaic cut [输入PDF ...] [选项] -o 输出.pdf
 ```
 
 | 参数 | 说明 |
@@ -334,9 +338,9 @@ python -m pdfcut cut [输入PDF ...] [选项] -o 输出.pdf
 ### 5.2 `batch`：批量切割并排版
 
 ```
-python -m pdfcut batch a.pdf b.pdf --template a4-2x2 -o outdir
-python -m pdfcut batch a.pdf b.pdf --template a4-2x2 --merge -o outdir
-python -m pdfcut batch a.pdf --cut 2x2 --layout 3x3 --paper A4 -o outdir
+python -m pdfmosaic batch a.pdf b.pdf --template a4-2x2 -o outdir
+python -m pdfmosaic batch a.pdf b.pdf --template a4-2x2 --merge -o outdir
+python -m pdfmosaic batch a.pdf --cut 2x2 --layout 3x3 --paper A4 -o outdir
 ```
 
 | 参数 | 说明 |
@@ -357,14 +361,14 @@ python -m pdfcut batch a.pdf --cut 2x2 --layout 3x3 --paper A4 -o outdir
 ### 5.3 `preview`：PDF 页面转 PNG
 
 ```
-python -m pdfcut preview out.pdf -o preview.png --pages 1 --dpi 110
-python -m pdfcut preview out.pdf -o preview.png --pages 1,3-4
+python -m pdfmosaic preview out.pdf -o preview.png --pages 1 --dpi 110
+python -m pdfmosaic preview out.pdf -o preview.png --pages 1,3-4
 ```
 
 ### 5.4 `info`：查看 PDF 概况
 
 ```
-python -m pdfcut info out.pdf
+python -m pdfmosaic info out.pdf
 ```
 
 输出每页尺寸、`rotation`、可提取文字数、图片数、矢量路径数，以及每页开头文字。
@@ -411,7 +415,7 @@ python -m pdfcut info out.pdf
 ```
 
 ```
-python -m pdfcut cut --json samples\layout-demo.json -o out\json-demo.pdf
+python -m pdfmosaic cut --json samples\layout-demo.json -o out\json-demo.pdf
 ```
 
 ### 字段
@@ -448,7 +452,7 @@ python -m pdfcut cut --json samples\layout-demo.json -o out\json-demo.pdf
 - 对外（CLI 提示、JSON `clip`、`info`）一律用 **PyMuPDF 显示坐标**：左上原点、y 向下、单位 pt，且**已应用源页的 `/Rotate`**。
 - 这与 `page.get_text()` 返回的 bbox 完全一致，可以直接拿任何 PyMuPDF 脚本算出的矩形来用。
 - 内部流程：先给每个源文档建一份 **rotation=0 的归一化副本**（`insert_pdf` 复制后逐页 `remove_rotation()`，旋转物理重排、与原页显示像素一致），再在归一化副本上裁剪。因此 `clip` 永远作用于「用户看到的页面」。
-- 需要 id 原生 PDF 坐标（左下原点）时用 `pdfcut.geometry.display_to_pdf_rect()` / `pdf_to_display_rect()` 换算。详见 [`docs/PLAN.md`](docs/PLAN.md) §4。
+- 需要 id 原生 PDF 坐标（左下原点）时用 `pdfmosaic.geometry.display_to_pdf_rect()` / `pdf_to_display_rect()` 换算。详见 [`docs/PLAN.md`](docs/PLAN.md) §4。
 
 ## 9. 目录结构
 
@@ -456,9 +460,10 @@ python -m pdfcut cut --json samples\layout-demo.json -o out\json-demo.pdf
 pdf-cut-layout/
 ├─ README.md                 本文
 ├─ requirements.txt          PyMuPDF（必需）+ PySide6（GUI）
-├─ pdfcut.py                 脚本入口（= python -m pdfcut）
-├─ pdfcut/
-│  ├─ __main__.py            python -m pdfcut
+├─ pdfmosaic.py              脚本入口（= python -m pdfmosaic）
+├─ pdfcut.py                 旧入口兼容 shim（提示更名后转发到 pdfmosaic）
+├─ pdfmosaic/
+│  ├─ __main__.py            python -m pdfmosaic
 │  ├─ cli.py                 子命令 cut/preview/info/gui、参数与错误处理
 │  ├─ geometry.py            纸张尺寸、单位解析、网格/单元格几何
 │  ├─ model.py               Fragment / Plan 数据模型
@@ -475,14 +480,14 @@ pdf-cut-layout/
 │     ├─ state.py            PageRef / ClipFragment / OutputPage / FragmentStore（快照撤销）
 │     ├─ thumbs.py           页面与片段缩略图（show_pdf_page(clip, rotate) 渲染）
 │     ├─ export.py           显式页面 → Plan（保留空白页）→ engine 导出；旧工程页面推导
-│     ├─ project.py          .pdfcut 工程文件 JSON 读写与校验（schema 3）
+│     ├─ project.py          .pdfmosaic 工程文件 JSON 读写与校验（schema 3）
 │     ├─ relocate.py         缺文件重新定位对话框与同名匹配
 │     ├─ batch_dialog.py     批量处理对话框（文件/模板/进度/汇总）
 │     ├─ layout_preview.py   可编辑拼版预览（内容跟随选框、吸附、撤销）
 │     └─ preview.py          导出后第 1 页预览对话框
-├─ assets/                  应用图标（PDFCut.ico / PNG）与生成脚本 make_icon.py
+├─ assets/                  应用图标（PDFMosaic.ico / PNG）与生成脚本 make_icon.py
 ├─ templates/                内置版式模板（a4-2x2 / a4-3x3 / a4-2x1 / a3-4x4 / a4-10up）
-├─ PDFCut.spec               PyInstaller 打包配置（onefile / windowed / 图标 / 数据）
+├─ PDFMosaic.spec               PyInstaller 打包配置（onefile / windowed / 图标 / 数据）
 ├─ docs/
 │  ├─ PLAN.md                数据模型、坐标系统、旋转页、限制、路线、风险（V0 设计）
 │  ├─ V1-PLAN.md             GUI 布局、交互、状态模型、与 V0 接口（V1 设计）
@@ -496,6 +501,8 @@ pdf-cut-layout/
 │  ├─ VERIFY-V1.9.md         V1.9 实测记录（偏移/缩放/可编辑预览/越界裁剪）
 │  ├─ VERIFY-V2.0.md         V2.0 实测记录（打包/子命令/用户指南）
 │  ├─ VERIFY-V2.1.md         V2.1 实测记录（B1/H1/H2 + exe 重建）
+│  ├─ VERIFY-V2.2.md         V2.2 实测记录（更名/工程兼容/exe 重建）
+│  ├─ MIGRATION.md           升级迁移说明（旧工程/旧命令/旧 exe）
 │  ├─ VERIFY-B1.md           B1 旋转页归一化修复记录
 │  ├─ VERIFY-H1.md           H1 版式撤销/重做修复记录
 │  ├─ VERIFY-H2.md           H2 超大页面渲染保护记录
@@ -506,7 +513,8 @@ pdf-cut-layout/
 │  ├─ gui-preview-edit.png   可编辑拼版预览截图
 │  ├─ gui-v2.png             **PDFCut.exe 实际运行截图（V2.0）**
 │  ├─ gui-v21.png            **PDFCut.exe 实际运行截图（V2.1）**
-│  └─ gui-v21-rot90.png      **exe 打开旋转页（rot=90）画布截图（B1 验证）**
+│  ├─ gui-v21-rot90.png      **exe 打开旋转页（rot=90）画布截图（B1 验证）**
+│  └─ gui-v22.png            **PDFMosaic.exe 实际运行截图（V2.2）**
 ├─ samples/                  测试 PDF 与 JSON 示例
 │  ├─ sample.pdf             2 页 A4：中文/矩形/线条/图片，四象限标记
 │  ├─ extra.pdf              1 页横向，用于多文件测试
@@ -519,8 +527,8 @@ pdf-cut-layout/
 │  ├─ make_sample.py         生成测试 PDF
 │  ├─ verify.py              输出自检（页数/尺寸/文字/边界/未栅格化）
 │  ├─ smoke.py               25 个端到端用例（成功 + 错误 + batch/模板）
-│  └─ gui_smoke.py           203 项 GUI offscreen 冒烟（编辑/吸附/页面/模板/批量/页内微调/撤销/超大页）
-├─ dist/                     PDFCut.exe 构建产物（.gitignore 排除，需自行构建）
+│  └─ gui_smoke.py           210 项 GUI offscreen 冒烟（编辑/吸附/页面/模板/批量/页内微调/撤销/超大页/工程兼容）
+├─ dist/                     PDFMosaic.exe 构建产物（.gitignore 排除，需自行构建）
 └─ out/                      运行产物（可随时删除）
 ```
 
@@ -528,8 +536,8 @@ pdf-cut-layout/
 
 ```powershell
 python tests\smoke.py       # V0 CLI + batch/模板：25/25
-python tests\gui_smoke.py   # V2.1 GUI（offscreen）：203/203，输出 out/gui-smoke*.pdf / *.pdfcut
-python -m pdfcut cut samples\sample.pdf --cut 2x2 --layout 2x2 --paper A4 `
+python tests\gui_smoke.py   # V2.2 GUI（offscreen）：210/210，输出 out/gui-smoke*.pdf / *.pdfmosaic
+python -m pdfmosaic cut samples\sample.pdf --cut 2x2 --layout 2x2 --paper A4 `
     -o out\sample-2x2-A4.pdf --dump-plan out\sample-2x2-A4.plan.json
 python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.plan.json
 ```
@@ -582,28 +590,28 @@ python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.p
 
 ## 12. 下一步（V2.2 / V3）
 
-V2.1 修复了旋转页、版式撤销与超大页渲染。下一步：
+V2.2 完成更名与工程格式过渡。下一步：
 
 1. **吸附参考线可视化**：拖动时显示对齐线；预览与画布统一；
 2. **自由版式**：脱离网格的任意矩形（保留网格作为吸附参考）；
 3. **模板增强**：模板绑定切割/缩放/旋转默认值，逐文件模板；
-4. **工程与 CLI 互通**：`.pdfcut` 增加 `pdfcut cut --project` 子命令，命令行直接复用 GUI 工程；
+4. **工程与 CLI 互通**：`.pdfmosaic` 增加 `pdfmosaic cut --project` 子命令，命令行直接复用 GUI 工程；
 5. **V2 能力**：跨页拆片、注释/链接迁移、自动检测页眉页脚与分栏、批量作业报告。
 
 详细路线与风险清单见 [`docs/PLAN.md`](docs/PLAN.md) §10–§12、[`docs/V1-PLAN.md`](docs/V1-PLAN.md)。
 
-## 13. 打包为 Windows 程序（PDFCut.exe）
+## 13. 打包为 Windows 程序（PDFMosaic.exe）
 
 ```powershell
 python -m pip install "pyinstaller>=6.22"
-python assets\make_icon.py          # 生成 assets\PDFCut.ico（已随仓库提供）
-python -m PyInstaller PDFCut.spec   # 输出 dist\PDFCut.exe
+python assets\make_icon.py          # 生成 assets\PDFMosaic.ico（已随仓库提供）
+python -m PyInstaller PDFMosaic.spec   # 输出 dist\PDFMosaic.exe
 ```
 
-- 产物：`dist\PDFCut.exe`，**onefile + windowed**，约 **72.8 MiB**（76,362,407 字节）；
-- 无参数双击 → 启动 GUI；`PDFCut.exe gui / batch / cut / info / preview …` 子命令透传；
+- 产物：`dist\PDFMosaic.exe`，**onefile + windowed**，V2.2 构建约 **73 MiB**（76,400,000 字节量级，见 `docs/VERIFY-V2.2.md`）；
+- 无参数双击 → 启动 GUI；`PDFMosaic.exe gui / batch / cut / info / preview …` 子命令透传；
 - 非 GUI 子命令在无控制台环境下会尝试 `AttachConsole` 附加当前命令行窗口，输出可见；
-- `PDFCut.spec` 已固定：图标、`templates/` 与 `assets/` 数据、`pdfcut` 全部子模块，
+- `PDFMosaic.spec` 已固定：图标、`templates/` 与 `assets/` 数据、`pdfmosaic` 全部子模块，
   并排除 `torch/pandas/numpy/matplotlib/scipy/PIL/IPython` 等无关模块
   （避免环境里损坏的第三方库触发 PyInstaller hook 失败）；
 - `build/`、`dist/` 已加入 `.gitignore`，spec 保留可复现构建；

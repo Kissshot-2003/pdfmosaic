@@ -9,7 +9,7 @@ import sys
 from . import __version__
 from .batch import run_batch
 from .engine import (
-    PdfCutError,
+    PdfMosaicError,
     Reporter,
     close_sources,
     compose,
@@ -31,21 +31,21 @@ from .templates import list_templates, load_template
 
 EXAMPLES = """示例:
   # 把 sample.pdf 每页切成 2x2，再按 2x2 排到 A4 上
-  python -m pdfcut cut sample.pdf --cut 2x2 --layout 2x2 --paper A4 -o out.pdf
+  python -m pdfmosaic cut sample.pdf --cut 2x2 --layout 2x2 --paper A4 -o out.pdf
 
   # 多文件，按命令行顺序拼接；边距/间距用 mm
-  python -m pdfcut cut a.pdf b.pdf --cut 1x2 --layout 3x2 --paper A3 \\
+  python -m pdfmosaic cut a.pdf b.pdf --cut 1x2 --layout 3x2 --paper A3 \\
       --margin 10mm --gap 5mm -o out.pdf
 
   # 用 JSON 自定义裁剪矩形
-  python -m pdfcut cut --json layout.json -o out.pdf
+  python -m pdfmosaic cut --json layout.json -o out.pdf
 
   # 只看规划，不写文件
-  python -m pdfcut cut sample.pdf --cut 2x2 --dry-run
+  python -m pdfmosaic cut sample.pdf --cut 2x2 --dry-run
 
   # 渲染预览图 / 查看 PDF 信息
-  python -m pdfcut preview out.pdf -o preview.png --dpi 110
-  python -m pdfcut info out.pdf
+  python -m pdfmosaic preview out.pdf -o preview.png --dpi 110
+  python -m pdfmosaic info out.pdf
 """
 
 
@@ -56,12 +56,12 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="pdfcut",
+        prog="pdfmosaic",
         description="PDF 块级切割重组：把页面切成矩形块，按网格重排到新纸张，保持矢量/文字。",
         epilog=EXAMPLES,
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--version", action="version", version=f"pdfcut {__version__}")
+    parser.add_argument("--version", action="version", version=f"pdfmosaic {__version__}")
     sub = parser.add_subparsers(
         dest="command", required=True, metavar="{cut,preview,info,gui}"
     )
@@ -140,9 +140,9 @@ def build_parser() -> argparse.ArgumentParser:
     gui = sub.add_parser(
         "gui",
         help="启动图形界面（V1.8：模板 + 批量 + 输出页管理）",
-        description="打开图形界面。可附带文件路径，启动后直接加载。",
+        description="打开图形界面。可附带 PDF 或工程文件路径，启动后直接加载。",
     )
-    gui.add_argument("inputs", nargs="*", help="可选：启动时打开的 PDF")
+    gui.add_argument("inputs", nargs="*", help="可选：启动时打开的 PDF 或 .pdfmosaic/.pdfcut 工程")
     gui.set_defaults(func=cmd_gui)
 
     batch = sub.add_parser(
@@ -535,9 +535,9 @@ def main(argv: list[str] | None = None) -> int:
         return args.func(args)
     except ParameterError as exc:
         print(f"参数错误：{exc}", file=sys.stderr)
-        print("用 python -m pdfcut cut --help 查看用法", file=sys.stderr)
+        print("用 python -m pdfmosaic cut --help 查看用法", file=sys.stderr)
         return 2
-    except PdfCutError as exc:
+    except PdfMosaicError as exc:
         print(f"处理失败：{exc}", file=sys.stderr)
         return 1
     except KeyboardInterrupt:

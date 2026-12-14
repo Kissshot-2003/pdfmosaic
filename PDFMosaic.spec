@@ -2,11 +2,11 @@
 from PyInstaller.utils.hooks import collect_submodules
 
 hiddenimports = []
-hiddenimports += collect_submodules('pdfcut')
+hiddenimports += collect_submodules('pdfmosaic')
 
 
 a = Analysis(
-    ['pdfcut.py'],
+    ['pdfmosaic.py'],
     pathex=[],
     binaries=[],
     datas=[('templates', 'templates'), ('assets', 'assets')],
@@ -26,7 +26,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='PDFCut',
+    name='PDFMosaic',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -39,5 +39,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['assets/PDFCut.ico'],
+    icon=['assets/PDFMosaic.ico'],
 )

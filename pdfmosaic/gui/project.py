@@ -1,7 +1,7 @@
-"""工程文件（.pdfcut）：JSON 读写与结构校验。
+"""工程文件（.pdfmosaic）：JSON 读写与结构校验。
 
 只负责"磁盘 ↔ 数据"，不碰 Qt、不打开 PDF；打开文档与恢复片段由
-:class:`pdfcut.gui.mainwindow.MainWindow` 完成。
+:class:`pdfmosaic.gui.mainwindow.MainWindow` 完成。
 """
 
 from __future__ import annotations
@@ -11,9 +11,15 @@ import os
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from .. import __version__
+
 SCHEMA_VERSION = 3
 SUPPORTED_VERSIONS = {1, 2, 3}
-EXTENSION = ".pdfcut"
+EXTENSION = ".pdfmosaic"
+# V2.2 更名前的扩展名与 app 字段；读取时保持兼容，保存时一律写新值。
+LEGACY_EXTENSION = ".pdfcut"
+APP_ID = "pdfmosaic"
+LEGACY_APP_IDS = {"pdfcut"}
 
 
 class ProjectError(RuntimeError):
@@ -50,6 +56,8 @@ class Project:
     view: dict | None = None
     # V1.7：显式输出页，每页 cells = [(row, col, fragment 下标), ...]
     pages: list[list[tuple[int, int, int]]] | None = None
+    # V2.2：来自更名前（app=pdfcut / .pdfcut 扩展名）的工程
+    legacy: bool = False
 
 
 def _relative_to_source(path: str, base_dir: str) -> str | None:
@@ -118,8 +126,8 @@ def build_project(
 
     return {
         "schemaVersion": SCHEMA_VERSION,
-        "app": "pdfcut",
-        "appVersion": "2.0.0",
+        "app": APP_ID,
+        "appVersion": __version__,
         "savedAt": datetime.now().isoformat(timespec="seconds"),
         "layout": {
             "paper": grid.paper_name,
@@ -191,6 +199,8 @@ def read_project(path: str) -> Project:
         )
 
     project = Project(path=os.path.abspath(path), layout=data.get("layout") or {})
+    app_id = data.get("app")
+    project.legacy = app_id in LEGACY_APP_IDS or path.lower().endswith(LEGACY_EXTENSION)
 
     raw_sources = data.get("sources")
     if not isinstance(raw_sources, list):

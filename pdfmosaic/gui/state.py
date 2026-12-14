@@ -3,7 +3,7 @@
 V1.7 起输出页是显式对象：``OutputPage.cells`` 保存 ``(row, col) -> fragment uid``。
 片段本身是不可变值对象（含稳定 ``uid``），页面决定顺序与位置；导出严格按页面列表。
 
-撤销历史仍由 :class:`pdfcut.gui.mainwindow.MainWindow` 统一维护，
+撤销历史仍由 :class:`pdfmosaic.gui.mainwindow.MainWindow` 统一维护，
 快照通过 :meth:`FragmentStore.snapshot` / :meth:`FragmentStore.restore` 存取。
 """
 
