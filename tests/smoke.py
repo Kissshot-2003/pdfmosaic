@@ -84,6 +84,21 @@ def make_locked_pdf(path: str) -> None:
     doc.close()
 
 
+def make_corrupt_pdf(path: str) -> None:
+    with open(path, "wb") as fh:
+        fh.write(b"%PDF-1.4\nthis is not a real pdf\n")
+
+
+def make_zero_page_pdf(path: str) -> None:
+    with open(path, "wb") as fh:
+        fh.write(
+            b"%PDF-1.4\n"
+            b"1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n"
+            b"2 0 obj\n<< /Type /Pages /Kids [] /Count 0 >>\nendobj\n"
+            b"trailer\n<< /Root 1 0 R >>\n%%EOF\n"
+        )
+
+
 def make_bad_json(path: str) -> None:
     with open(path, "w", encoding="utf-8") as fh:
         fh.write('{"fragments": [{"source": 0, "page": 1, "clip": [0, 0, 10, 10]}, }')
@@ -212,6 +227,17 @@ def cases() -> list[Case]:
             expect=1, stderr_has="需要密码",
         ),
         Case(
+            "error-corrupt-pdf",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/corrupt.pdf", "--cut", "2x2",
+             "-o", o("smoke-bad10")],
+            expect=1, stderr_has="无法打开 PDF",
+        ),
+        Case(
+            "error-zero-page-pdf",
+            ["-m", "pdfmosaic", "info", "out/test-samples/zero.pdf"],
+            expect=1, stderr_has="没有任何页面",
+        ),
+        Case(
             "error-bad-json",
             ["-m", "pdfmosaic", "cut", "--json", "out/bad.json", "-o", o("smoke-bad8")],
             expect=2, stderr_has="JSON 解析失败",
@@ -291,6 +317,8 @@ def main() -> int:
         env=ENV,
     )
     make_locked_pdf(os.path.join(TEST_SAMPLES, "locked.pdf"))
+    make_corrupt_pdf(os.path.join(TEST_SAMPLES, "corrupt.pdf"))
+    make_zero_page_pdf(os.path.join(TEST_SAMPLES, "zero.pdf"))
     make_bad_json(os.path.join(OUT, "bad.json"))
     make_overflow_json(os.path.join(OUT, "overflow.json"))
 

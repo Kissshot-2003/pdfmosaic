@@ -119,10 +119,6 @@ def check_rotation_normalize(record) -> None:
             src.close()
 
 
-def whiteness_removed() -> None:  # placeholder
-    raise NotImplementedError
-
-
 def band_overflow(
     pix: fitz.Pixmap, x0: float, y0: float, x1: float, y1: float, scale: float,
     threshold: int, frac: float = 0.2,

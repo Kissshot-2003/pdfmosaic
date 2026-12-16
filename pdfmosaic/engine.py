@@ -87,7 +87,7 @@ def _open_document(path: str) -> fitz.Document:
     if doc.needs_pass:
         if not doc.authenticate(""):
             doc.close()
-            raise PdfMosaicError(f"PDF 需要密码，V0 不支持加密文档：{path}")
+            raise PdfMosaicError(f"PDF 需要密码，当前不支持加密文档：{path}")
     if doc.page_count == 0:
         doc.close()
         raise PdfMosaicError(f"PDF 没有任何页面：{path}")

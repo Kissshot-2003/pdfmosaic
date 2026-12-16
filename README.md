@@ -646,6 +646,9 @@ python -m PyInstaller PDFMosaic.spec   # 输出 dist\PDFMosaic.exe
 - `PDFMosaic.spec` 已固定：图标、`templates/` 与 `assets/` 数据、`pdfmosaic` 全部子模块，
   并排除 `torch/pandas/numpy/matplotlib/scipy/PIL/IPython` 等无关模块
   （避免环境里损坏的第三方库触发 PyInstaller hook 失败）；
+- Windows 版本资源由 `version_info.txt` 写入（spec 的 `version=`）：`ProductName=PDFMosaic`、
+  `FileVersion`/`ProductVersion=2.2.0`、`FileDescription` 说明用途、`LegalCopyright` 注明 AGPL-3.0-or-later；
+  可在 PowerShell 用 `(Get-Item dist\PDFMosaic.exe).VersionInfo` 查看；
 - `build/`、`dist/` 已加入 `.gitignore`，spec 保留可复现构建；
 - 重新构建前建议删除 `build/`、`dist/`（spec 已带 `--clean` 效果需手动清理）。
 - **分发时**：把 `LICENSE` 与 `THIRD-PARTY-NOTICES.md` 复制到 exe 旁边一起交付（不要提交 `dist/` 大文件）。

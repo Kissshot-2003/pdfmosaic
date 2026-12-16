@@ -5,6 +5,19 @@
 
 ## [Unreleased]
 
+### Added
+
+- Windows 版本资源（`version_info.txt` + `PDFMosaic.spec` `version=`）：
+  `ProductName=PDFMosaic`、`FileVersion`/`ProductVersion=2.2.0`、
+  `FileDescription=PDFMosaic - PDF block cut and reflow tool (vector output)`、
+  `LegalCopyright` 注明 AGPL-3.0-or-later。
+- smoke 新增异常输入用例：损坏 PDF（`error-corrupt-pdf`）与 0 页 PDF（`error-zero-page-pdf`）。
+
+### Changed
+
+- 加密 PDF 的错误提示由「V0 不支持加密文档」改为「当前不支持加密文档」。
+- 移除 `tests/verify.py` 中未使用的占位函数。
+
 ## [2.2.0] - 2026-12-14
 
 ### Changed
