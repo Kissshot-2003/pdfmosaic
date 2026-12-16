@@ -298,7 +298,7 @@ python -m pdfmosaic gui samples\sample.pdf samples\extra.pdf   # 直接加载
 {
   "schemaVersion": 3,
   "app": "pdfmosaic",
-  "appVersion": "2.2.0",
+  "appVersion": "2.3.0",
   "layout": {"paper": "A4", "rows": 2, "cols": 2, "margin": 24.0, "gap": 8.0},
   "snap": true,
   "view": {"path": "D:\\work\\a.pdf", "page": 1, "zoom": 1.3},
@@ -591,7 +591,7 @@ pdfmosaic/               项目根（2026-12 由 pdf-cut-layout 改名，见 doc
 
 ```powershell
 python tests\smoke.py       # V0 CLI + batch/模板：25/25
-python tests\gui_smoke.py   # V2.2 GUI（offscreen）：210/210，输出 out/gui-smoke*.pdf / *.pdfmosaic
+python tests\gui_smoke.py   # V2.3 GUI（offscreen）：210/210，输出 out/gui-smoke*.pdf / *.pdfmosaic
 python -m pdfmosaic cut samples\sample.pdf --cut 2x2 --layout 2x2 --paper A4 `
     -o out\sample-2x2-A4.pdf --dump-plan out\sample-2x2-A4.plan.json
 python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.plan.json
@@ -645,7 +645,7 @@ python tests\verify.py --output out\sample-2x2-A4.pdf --plan out\sample-2x2-A4.p
 
 ## 12. 下一步
 
-V2.2 完成更名与工程格式过渡。下一步：
+V2.3 完成注释复制、跨页条带与批量并行。下一步：
 
 1. **吸附参考线可视化**：拖动时显示对齐线；预览与画布统一；
 2. **自由版式**：脱离网格的任意矩形（保留网格作为吸附参考）；
@@ -663,7 +663,7 @@ python assets\make_icon.py          # 生成 assets\PDFMosaic.ico（已随仓库
 python -m PyInstaller PDFMosaic.spec   # 输出 dist\PDFMosaic.exe
 ```
 
-- 产物：`dist\PDFMosaic.exe`，**onefile + windowed**，V2.2 当前构建约 **44 MiB**（46,264,836 字节；
+- 产物：`dist\PDFMosaic.exe`，**onefile + windowed**，V2.3 当前构建约 **44 MiB**（46,336,500 字节；
   已排除未使用的 Qt 模块/翻译与可选依赖，且不使用 UPX）；
 - 无参数双击 → 启动 GUI；`PDFMosaic.exe gui / batch / cut / info / preview …` 子命令透传；
 - 非 GUI 子命令在无控制台环境下会尝试 `AttachConsole` 附加当前命令行窗口，输出可见；
@@ -671,7 +671,7 @@ python -m PyInstaller PDFMosaic.spec   # 输出 dist\PDFMosaic.exe
   并排除 `torch/pandas/numpy/matplotlib/scipy/PIL/IPython` 等无关模块
   （避免环境里损坏的第三方库触发 PyInstaller hook 失败）；
 - Windows 版本资源由 `version_info.txt` 写入（spec 的 `version=`）：`ProductName=PDFMosaic`、
-  `FileVersion`/`ProductVersion=2.2.0`、`FileDescription` 说明用途、`LegalCopyright` 注明 AGPL-3.0-or-later；
+  `FileVersion`/`ProductVersion=2.3.0`、`FileDescription` 说明用途、`LegalCopyright` 注明 AGPL-3.0-or-later；
   可在 PowerShell 用 `(Get-Item dist\PDFMosaic.exe).VersionInfo` 查看；
 - `build/`、`dist/` 已加入 `.gitignore`，spec 保留可复现构建；
 - 重新构建前建议删除 `build/`、`dist/`（spec 已带 `--clean` 效果需手动清理）。

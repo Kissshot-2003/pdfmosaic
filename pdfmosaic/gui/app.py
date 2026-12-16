@@ -55,7 +55,7 @@ def create_app(argv: list[str] | None = None) -> QApplication:
     if app is None:
         app = QApplication(list(argv) if argv is not None else sys.argv[:1])
     app.setApplicationName("PDFMosaic")
-    app.setApplicationVersion("2.2.0")
+    app.setApplicationVersion("2.3.0")
     app.setStyle("Fusion")
     icon = app_icon()
     if not icon.isNull():

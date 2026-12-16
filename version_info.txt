@@ -20,7 +20,7 @@ VSVersionInfo(
             'FileDescription',
             'PDFMosaic - PDF block cut and reflow tool (vector output)'
           ),
-          StringStruct('FileVersion', '2.2.0'),
+          StringStruct('FileVersion', '2.3.0'),
           StringStruct('InternalName', 'PDFMosaic'),
           StringStruct(
             'LegalCopyright',
@@ -28,7 +28,7 @@ VSVersionInfo(
           ),
           StringStruct('OriginalFilename', 'PDFMosaic.exe'),
           StringStruct('ProductName', 'PDFMosaic'),
-          StringStruct('ProductVersion', '2.2.0'),
+          StringStruct('ProductVersion', '2.3.0'),
         ]
       )
     ]),

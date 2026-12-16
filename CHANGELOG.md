@@ -3,15 +3,10 @@
 本项目遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 与
 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
-## [Unreleased]
+## [2.3.0] - 2026-12-16
 
 ### Added
 
-- Windows 版本资源（`version_info.txt` + `PDFMosaic.spec` `version=`）：
-  `ProductName=PDFMosaic`、`FileVersion`/`ProductVersion=2.2.0`、
-  `FileDescription=PDFMosaic - PDF block cut and reflow tool (vector output)`、
-  `LegalCopyright` 注明 AGPL-3.0-or-later。
-- smoke 新增异常输入用例：损坏 PDF（`error-corrupt-pdf`）与 0 页 PDF（`error-zero-page-pdf`）。
 - 注释/链接/表单/书签复制（默认开启）：复制落在片段内的注释（Highlight/Text/FreeText/
   Square/Circle/Line/Stamp 等）、URI/文件/内部链接与表单控件，坐标随裁剪/缩放/旋转映射；
   书签重映射到包含源页的第一个输出页，无法映射的丢弃并警告。CLI `--no-annotations` 可关闭。
@@ -25,15 +20,23 @@
   受 GIL 限制，线程池难加速；进程池不可用时回退线程池），每个文件独立打开/写出，输出路径预先
   分配避免覆盖，结果按输入顺序汇总，错误文件不影响其它文件；`--merge`/`stop_on_error` 保持串行。
   smoke 新增 `batch-jobs-1` / `batch-jobs-4`（逐页文字+像素一致）与并行下的失败隔离。
+- Windows 版本资源（`version_info.txt` + `PDFMosaic.spec` `version=`）：
+  `ProductName=PDFMosaic`、`FileVersion`/`ProductVersion=2.3.0`、
+  `FileDescription=PDFMosaic - PDF block cut and reflow tool (vector output)`、
+  `LegalCopyright` 注明 AGPL-3.0-or-later。
+- smoke 新增异常输入用例：损坏 PDF（`error-corrupt-pdf`）与 0 页 PDF（`error-zero-page-pdf`）。
 
 ### Changed
 
-- 加密 PDF 的错误提示由「V0 不支持加密文档」改为「当前不支持加密文档」。
-- 移除 `tests/verify.py` 中未使用的占位函数。
 - 打包瘦身（`PDFMosaic.spec`）：排除未使用的 Qt 模块（Quick/Qml/Network/Pdf/Svg/
   OpenGL/VirtualKeyboard 及其插件、翻译）、PyMuPDF 可选 Python 依赖
   （lxml/fontTools/brotli/zopfli）与 PATH 误采的 OpenSSL DLL；禁用 UPX。
-  exe 由 76,371,990 → 46,264,836 字节（-39.4%），冷启动中位数 2.66s → 1.59s。
+  exe 由 76,371,990 → 46,264,836 字节（-39.4%），冷启动中位数 2.66s → 1.59s（2.2.0 构建基线对比）。
+- 移除 `tests/verify.py` 中未使用的占位函数。
+
+### Fixed
+
+- 加密 PDF 的错误提示由「V0 不支持加密文档」改为「当前不支持加密文档」。
 
 ## [2.2.0] - 2026-12-14
 

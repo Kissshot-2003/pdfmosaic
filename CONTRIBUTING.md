@@ -17,7 +17,7 @@ python -m pip install "PySide6>=6.6"
 ## 运行
 
 ```powershell
-python -m pdfmosaic --version        # pdfmosaic 2.2.0
+python -m pdfmosaic --version        # pdfmosaic 2.3.0
 python -m pdfmosaic gui              # 图形界面
 python -m pdfmosaic cut samples\sample.pdf --cut 2x2 --layout 2x2 -o out.pdf
 ```

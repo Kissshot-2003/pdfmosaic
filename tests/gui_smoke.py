@@ -218,7 +218,7 @@ def main() -> int:
     check(len(win.documents) == 2, "加载 2 个文件", f"实际 {len(win.documents)}")
     pages_total = sum(len(d.pages) for d in win.documents)
     check(pages_total == 3, "可用页数 3", f"实际 {pages_total}")
-    check(win.windowTitle().startswith("PDFMosaic V2.2"), "窗口标题", win.windowTitle())
+    check(win.windowTitle().startswith("PDFMosaic V2.3"), "窗口标题", win.windowTitle())
 
     # 2) 框选 3 个片段
     page = win.documents[0].pages[0]
@@ -595,7 +595,7 @@ def main() -> int:
     )
     check(layout_after == layout_before, "版式恢复", str(layout_after))
     check(
-        win.windowTitle().startswith("PDFMosaic V2.2 — 工程 gui-smoke.pdfmosaic"),
+        win.windowTitle().startswith("PDFMosaic V2.3 — 工程 gui-smoke.pdfmosaic"),
         "标题显示工程文件名",
         win.windowTitle(),
     )
@@ -1568,8 +1568,8 @@ def main() -> int:
     )
     new_raw = json.load(open(migrated, encoding="utf-8"))
     check(
-        new_raw.get("app") == "pdfmosaic" and new_raw.get("appVersion") == "2.2.0",
-        "V2.2 工程写 app=pdfmosaic / appVersion=2.2.0",
+        new_raw.get("app") == "pdfmosaic" and new_raw.get("appVersion") == "2.3.0",
+        "V2.2 工程写 app=pdfmosaic / appVersion=2.3.0",
         f"app={new_raw.get('app')} ver={new_raw.get('appVersion')}",
     )
     ok = win.load_project(migrated)

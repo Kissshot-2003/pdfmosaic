@@ -1,6 +1,6 @@
-# PDFMosaic 用户指南（V2.2）
+# PDFMosaic 用户指南（V2.3）
 
-> 适用版本：PDFMosaic 2.2.0（Windows 10/11）
+> 适用版本：PDFMosaic 2.3.0（Windows 10/11）
 > 程序：`PDFMosaic.exe`（单文件，无需安装 Python）
 
 ---
@@ -190,7 +190,7 @@ PDFMosaic.exe batch a.pdf b.pdf --template a4-2x2 --jobs 4 -o out
 对应文档与片段会被清理。
 
 **Q2：加密 PDF 打不开？**
-V2.2 不支持带密码的 PDF。请先用阅读器去掉密码再使用；批量处理会把它列入失败列表并继续。
+V2.3 不支持带密码的 PDF。请先用阅读器去掉密码再使用；批量处理会把它列入失败列表并继续。
 
 **Q3：为什么片段被裁掉了一部分？**
 片段被移动/放大后超出纸张页边时，导出会按纸张裁剪（状态栏会提示「超出页面 N 个」）。

@@ -75,8 +75,8 @@ from .state import (
 )
 from .thumbs import fragment_pixmap, safe_render_page
 
-APP_VERSION = "2.2.0"
-WINDOW_TITLE = "PDFMosaic V2.2"
+APP_VERSION = "2.3.0"
+WINDOW_TITLE = "PDFMosaic V2.3"
 
 
 def _as_project_path(path: str) -> str:
