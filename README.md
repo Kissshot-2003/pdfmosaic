@@ -640,7 +640,8 @@ python assets\make_icon.py          # 生成 assets\PDFMosaic.ico（已随仓库
 python -m PyInstaller PDFMosaic.spec   # 输出 dist\PDFMosaic.exe
 ```
 
-- 产物：`dist\PDFMosaic.exe`，**onefile + windowed**，V2.2 构建约 **73 MiB**（76,400,000 字节量级，见 `docs/VERIFY-V2.2.md`）；
+- 产物：`dist\PDFMosaic.exe`，**onefile + windowed**，V2.2 当前构建约 **44 MiB**（46,264,836 字节；
+  已排除未使用的 Qt 模块/翻译与可选依赖，且不使用 UPX）；
 - 无参数双击 → 启动 GUI；`PDFMosaic.exe gui / batch / cut / info / preview …` 子命令透传；
 - 非 GUI 子命令在无控制台环境下会尝试 `AttachConsole` 附加当前命令行窗口，输出可见；
 - `PDFMosaic.spec` 已固定：图标、`templates/` 与 `assets/` 数据、`pdfmosaic` 全部子模块，

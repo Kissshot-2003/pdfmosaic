@@ -17,6 +17,10 @@
 
 - 加密 PDF 的错误提示由「V0 不支持加密文档」改为「当前不支持加密文档」。
 - 移除 `tests/verify.py` 中未使用的占位函数。
+- 打包瘦身（`PDFMosaic.spec`）：排除未使用的 Qt 模块（Quick/Qml/Network/Pdf/Svg/
+  OpenGL/VirtualKeyboard 及其插件、翻译）、PyMuPDF 可选 Python 依赖
+  （lxml/fontTools/brotli/zopfli）与 PATH 误采的 OpenSSL DLL；禁用 UPX。
+  exe 由 76,371,990 → 46,264,836 字节（-39.4%），冷启动中位数 2.66s → 1.59s。
 
 ## [2.2.0] - 2026-12-14
 
