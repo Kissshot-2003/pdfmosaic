@@ -26,6 +26,8 @@ class FragmentSpec:
     offset_dx: float = 0.0          # 相对单元格中心的横向偏移（pt）
     offset_dy: float = 0.0
     user_scale: float = 1.0         # 片段缩放（0.2–3.0），与 fit/stretch 互不影响
+    # 跨页条带（V2.3）：((源页 0-based, 该页 clip 四元组), ...)；None=普通单页片段
+    spans: tuple[tuple[int, tuple[float, float, float, float]], ...] | None = None
 
     def label(self) -> str:
         page = self.page_index + 1

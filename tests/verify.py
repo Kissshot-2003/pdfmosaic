@@ -259,8 +259,16 @@ def main() -> int:
             clip = fitz.Rect(*frag["clip"])
             cell = fitz.Rect(*grid.cell_rect(*frag["cell"]))
 
-            work_page = src.work[src.work_index[pno]]
-            src_text = norm_text(work_page.get_text("text", clip=clip))
+            spans = frag.get("spans")
+            if spans:
+                parts = []
+                for span_page, span_clip in spans:
+                    sp = src.work[src.work_index[int(span_page) - 1]]
+                    parts.append(sp.get_text("text", clip=fitz.Rect(*span_clip)))
+                src_text = norm_text("\n".join(parts))
+            else:
+                work_page = src.work[src.work_index[pno]]
+                src_text = norm_text(work_page.get_text("text", clip=clip))
             dst_page = out[int(frag["out_page"]) - 1]
             dst_text = norm_text(dst_page.get_text("text", clip=cell))
 

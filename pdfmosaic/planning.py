@@ -136,6 +136,97 @@ def _as_number(value: Any, what: str) -> float:
     return float(value)
 
 
+def resolve_span_clip(
+    src: SourceInfo, pno: int, raw: Any, where: str, warn
+) -> tuple[tuple[float, float, float, float], tuple] | None:
+    """解析跨页条带。
+
+    clip 的 y 坐标按「从起始页顶部连续累加」解释：y 超过起始页高度时继续取下一页顶部；
+    超过文档末尾则截断并警告。未跨页（y1 在起始页内）返回 None，由 ``_parse_clip`` 处理。
+    返回 (首段 clip, spans)；spans = ((页下标, clip), ...)。
+    """
+    if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+        raise ParameterError(f"{where}：clip 必须是 [x0, y0, x1, y1] 四元数组：{raw!r}")
+    x0, y0, x1, y1 = (_as_number(v, f"{where}.clip") for v in raw)
+    if x1 < x0:
+        x0, x1 = x1, x0
+    if y1 < y0:
+        y0, y1 = y1, y0
+    _w0, h0 = src.display_sizes[pno]
+    if y1 <= h0 + 0.5:
+        return None
+    if y0 < 0:
+        if warn:
+            warn(f"{where}：clip 的 y0={y0} 小于 0，已夹到 0")
+        y0 = 0.0
+    if y1 - y0 <= 0.5:
+        raise ParameterError(f"{where}：clip 没有有效高度：{list(raw)}")
+
+    spans: list[tuple[int, tuple[float, float, float, float]]] = []
+    offset = 0.0
+    cur = pno
+    while cur < src.page_count:
+        w, h = src.display_sizes[cur]
+        seg0 = max(y0, offset) - offset
+        seg1 = min(y1, offset + h) - offset
+        if seg1 > seg0 + 0.5:
+            xa = max(0.0, x0)
+            xb = min(x1, w)
+            if xb > xa + 0.5 and cur not in src.unusable:
+                spans.append((cur, (xa, seg0, xb, seg1)))
+        offset += h
+        if offset >= y1:
+            break
+        cur += 1
+    if offset < y1 - 0.5 and warn:
+        warn(
+            f"{where}：跨页条带超出文档末尾，已截断（请求 y 到 {y1:.1f}pt，"
+            f"可用到 {offset:.1f}pt）"
+        )
+    if not spans:
+        raise ParameterError(
+            f"{where}：跨页 clip {list(raw)} 没有有效重叠（起始第 {pno + 1} 页，文档共 "
+            f"{src.page_count} 页）"
+        )
+    return spans[0][1], tuple(spans)
+
+
+def spec_from_span(
+    src: SourceInfo,
+    pno: int,
+    raw: Any,
+    where: str,
+    source_path: str | None = None,
+    doc_index: int = 0,
+    scale: str = "fit",
+    warn=None,
+):
+    """由「起始页 + 连续 clip」构造 FragmentSpec（y 超出页高时为跨页条带）。"""
+    if isinstance(pno, bool) or not isinstance(pno, int):
+        raise ParameterError(f"{where}：页码必须是整数：{pno!r}")
+    if not (0 <= pno < src.page_count):
+        raise ParameterError(
+            f"{where}：页码 {pno + 1} 超出范围，{src.path} 共 {src.page_count} 页"
+        )
+    if pno in src.unusable:
+        raise ParameterError(f"{where}：{src.path} 第{pno + 1}页不可用（{src.unusable[pno]}）")
+    resolved = resolve_span_clip(src, pno, raw, where, warn)
+    if resolved is None:
+        w, h = src.display_sizes[pno]
+        clip = _parse_clip(raw, w, h, where, warn)
+        spans = None
+    else:
+        clip, spans = resolved
+    return FragmentSpec(
+        source=source_path or src.path,
+        doc_index=doc_index,
+        page_index=pno,
+        clip=clip,
+        scale=scale,
+        spans=spans,
+    )
+
+
 def _parse_clip(
     raw: Any, page_w: float, page_h: float, where: str, warn
 ) -> tuple[float, float, float, float]:
@@ -287,7 +378,12 @@ def plan_from_json(
         w, h = src.display_sizes[pno]
         if item.get("clip") is None:
             raise ParameterError(f"{where} 缺少 clip")
-        clip = _parse_clip(item["clip"], w, h, where, warn)
+        resolved = resolve_span_clip(src, pno, item["clip"], where, warn)
+        if resolved is None:
+            spans = None
+            clip = _parse_clip(item["clip"], w, h, where, warn)
+        else:
+            clip, spans = resolved
 
         cell_raw = item.get("cell")
         cell: tuple[int, int] | None = None
@@ -323,6 +419,7 @@ def plan_from_json(
                 rotate=rotate,
                 scale=scale,
                 new_page=bool(item.get("new_page", False)),
+                spans=spans,
             )
         )
 
@@ -354,17 +451,21 @@ def plan_to_dict(plan: Plan) -> dict:
     }
     for frag in plan.iter_fragments():
         spec = frag.spec
-        out["fragments"].append(
-            {
-                "out_page": frag.page_no + 1,
-                "source": spec.doc_index,
-                "page": spec.page_index + 1,
-                "clip": [round(v, 4) for v in spec.clip],
-                "cell": [frag.row, frag.col],
-                "rotate": spec.rotate,
-                "scale": spec.scale,
-            }
-        )
+        item = {
+            "out_page": frag.page_no + 1,
+            "source": spec.doc_index,
+            "page": spec.page_index + 1,
+            "clip": [round(v, 4) for v in spec.clip],
+            "cell": [frag.row, frag.col],
+            "rotate": spec.rotate,
+            "scale": spec.scale,
+        }
+        spans = getattr(spec, "spans", None)
+        if spans:
+            item["spans"] = [
+                [pno + 1, [round(v, 4) for v in clip]] for pno, clip in spans
+            ]
+        out["fragments"].append(item)
     return out
 
 
@@ -377,4 +478,6 @@ __all__ = [
     "expected_pages",
     "plan_to_dict",
     "display_to_pdf_rect",
+    "resolve_span_clip",
+    "spec_from_span",
 ]

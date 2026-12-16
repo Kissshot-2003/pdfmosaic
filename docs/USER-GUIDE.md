@@ -30,6 +30,7 @@ PDFMosaic.exe gui                     :: 打开界面（同双击）
 PDFMosaic.exe info 某文件.pdf          :: 查看页数/尺寸/文字量
 PDFMosaic.exe batch a.pdf b.pdf --template a4-2x2 -o 输出目录
 PDFMosaic.exe cut a.pdf --cut 2x2 --layout 2x2 -o 输出.pdf
+PDFMosaic.exe cut a.pdf --span 1:40,500,360,800 --layout 1x1 -o 条带.pdf  :: 跨页条带
 ```
 
 > 从命令提示符运行时，程序会附加到当前控制台并打印结果；
@@ -217,7 +218,9 @@ V2.2 不支持带密码的 PDF。请先用阅读器去掉密码再使用；批�
 - 输出页 `rotation` 都为 0，不保留原始 `/Rotate` 标记；
 - 批量在界面线程执行，文件很多时窗口会短暂无响应；
 - 预览内容用缩略图绘制，超大缩放时略糊（以导出结果为准）；
-- 未签名 exe，可能触发杀软误报。
+- 未签名 exe，可能触发杀软误报；
+- 跨页条带（连续纵向裁剪，y 超过页高接下一页顶部）目前只在 CLI/JSON 提供，
+  GUI 画布暂未提供跨页选择；跨页片段不复制注释/链接/表单/书签。
 
 ---
 

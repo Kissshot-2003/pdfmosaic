@@ -22,9 +22,11 @@ from .geometry import ParameterError, parse_grid
 from .planning import (
     SourceInfo,
     load_json_layout,
+    paginate,
     plan_from_cut,
     plan_from_json,
     plan_to_dict,
+    spec_from_span,
 )
 from .model import Plan
 from .templates import list_templates, load_template
@@ -106,6 +108,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="默认缩放方式：fit=等比居中（默认），stretch=拉伸填满",
     )
     cut.add_argument("--json", metavar="PATH", help="JSON 布局文件（见 README）")
+    cut.add_argument(
+        "--span",
+        metavar="PAGE:X0,Y0,X1,Y1",
+        help=(
+            "只输出一个跨页条带：起始页码（1-based）与连续裁剪矩形（pt）；"
+            "y 超过页高时接下一页顶部继续，超出文档末尾截断并警告"
+        ),
+    )
     rotation = cut.add_mutually_exclusive_group()
     rotation.add_argument(
         "--skip-rotated",
@@ -245,6 +255,24 @@ def _build_registry(paths: list[str]) -> dict[str, int]:
     return registry
 
 
+def _parse_span_arg(text: str):
+    """解析 --span PAGE:X0,Y0,X1,Y1 → (pno_1based, [x0, y0, x1, y1])。"""
+    if ":" not in text:
+        raise ParameterError(f"--span 格式应为 PAGE:X0,Y0,X1,Y1：{text!r}")
+    page_text, coords = text.split(":", 1)
+    page_text = page_text.strip()
+    if not page_text.isdigit() or int(page_text) < 1:
+        raise ParameterError(f"--span 的页码必须是正整数：{text!r}")
+    parts = [p.strip() for p in coords.replace("，", ",").split(",")]
+    if len(parts) != 4:
+        raise ParameterError(f"--span 需要 4 个坐标 X0,Y0,X1,Y1：{text!r}")
+    try:
+        values = [float(p) for p in parts]
+    except ValueError as exc:
+        raise ParameterError(f"--span 坐标必须是数字：{text!r}") from exc
+    return int(page_text), values
+
+
 def cmd_cut(args: argparse.Namespace) -> int:
     rep = Reporter(quiet=args.quiet, verbose=args.verbose)
     data = load_json_layout(args.json) if args.json else None
@@ -256,9 +284,17 @@ def cmd_cut(args: argparse.Namespace) -> int:
 
     template = load_template(args.template) if args.template else None
 
-    if args.json is None and not args.cut and template is None:
+    span_spec = None
+    if getattr(args, "span", None):
+        if args.json:
+            raise ParameterError("--span 不能与 --json 同时使用（JSON 布局可直接写连续 clip）")
+        if len(paths) != 1:
+            raise ParameterError("--span 只支持单个输入 PDF")
+        span_spec = _parse_span_arg(args.span)
+
+    if args.json is None and not args.cut and template is None and span_spec is None:
         raise ParameterError(
-            "缺少 --cut（例如 --cut 2x2），或改用 --template / --json 提供参数"
+            "缺少 --cut（例如 --cut 2x2），或改用 --template / --json / --span 提供参数"
         )
     if args.output is None and not args.dry_run:
         raise ParameterError("缺少 -o/--output（输出 PDF 路径；--dry-run 时可省略）")
@@ -268,10 +304,11 @@ def cmd_cut(args: argparse.Namespace) -> int:
     cut_rows = cut_cols = 0
     layout_rows = layout_cols = 0
     if args.json is None:
-        if args.cut:
-            cut_rows, cut_cols = parse_grid(args.cut, "--cut")
-        else:
-            cut_rows, cut_cols = template.cut  # type: ignore[union-attr]
+        if span_spec is None:
+            if args.cut:
+                cut_rows, cut_cols = parse_grid(args.cut, "--cut")
+            else:
+                cut_rows, cut_cols = template.cut  # type: ignore[union-attr]
         if args.layout:
             layout_rows, layout_cols = parse_grid(args.layout, "--layout")
         elif template is not None:
@@ -293,7 +330,25 @@ def cmd_cut(args: argparse.Namespace) -> int:
 
         infos: list[SourceInfo] = [s.info() for s in sources]
 
-        if args.json is not None:
+        if span_spec is not None:
+            grid = _grid_from_args(args, layout_rows, layout_cols, template)
+            span_page, span_clip = span_spec
+            spec = spec_from_span(
+                infos[0],
+                span_page - 1,
+                span_clip,
+                "--span",
+                source_path=paths[0],
+                doc_index=0,
+                scale=args.scale,
+                warn=rep.warn,
+            )
+            plan = Plan(
+                grid=grid,
+                pages=paginate([spec], grid),
+                source_paths=[s.path for s in sources],
+            )
+        elif args.json is not None:
             plan = plan_from_json(
                 data,
                 infos,

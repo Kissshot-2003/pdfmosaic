@@ -419,6 +419,30 @@ def _copy_toc(out: fitz.Document, sources, page_map: dict[tuple[int, int], int],
     return dropped
 
 
+def _build_span_page(src: SourceDoc, spec):
+    """把跨页条带的各段垂直拼到一个临时页，返回 (整页 clip, 临时页)。"""
+    spans = spec.spans or ()
+    width = max(clip[2] - clip[0] for _pno, clip in spans)
+    height = sum(clip[3] - clip[1] for _pno, clip in spans)
+    tmp = fitz.open()
+    page = tmp.new_page(width=width, height=height)
+    y = 0.0
+    for pno, clip in spans:
+        work_pno = src.work_page_no(pno)
+        if work_pno < 0:
+            raise PdfMosaicError(f"跨页片段引用了不可用的页面：{spec.label()}")
+        c = fitz.Rect(*clip)
+        page.show_pdf_page(
+            fitz.Rect(0, y, c.width, y + c.height),
+            src.work,
+            work_pno,
+            clip=c,
+            keep_proportion=False,
+        )
+        y += c.height
+    return fitz.Rect(0, 0, width, height), page
+
+
 def compose(
     plan: Plan,
     sources: list[SourceDoc],
@@ -451,6 +475,7 @@ def compose(
         "widgets": 0,
         "widgets_skipped": 0,
     }
+    temp_docs: list[fitz.Document] = []
 
     for page_no, frags in enumerate(plan.pages):
         page = out.new_page(width=grid.paper_w, height=grid.paper_h)
@@ -474,6 +499,7 @@ def compose(
             src_page = src.work[work_pno]
             if spans:
                 clip, src_page = _build_span_page(src, spec)
+                temp_docs.append(src_page.parent)
             if visible.is_empty:
                 if on_overflow is not None:
                     on_overflow(spec, page_no)
@@ -530,6 +556,12 @@ def compose(
             on_warn(
                 f"有 {unsupported} 个注释/链接/表单无法复制（类型不支持或目标页未映射），已跳过"
             )
+
+    for tmp_doc in temp_docs:
+        try:
+            tmp_doc.close()
+        except Exception:  # noqa: BLE001
+            pass
 
     out.set_metadata(
         {

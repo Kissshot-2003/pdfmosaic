@@ -293,6 +293,90 @@ def check_no_annot_copy(path: str):
     return problems
 
 
+def make_span_pdf(path: str) -> None:
+    """跨页条带样例：3 页 400x600，每页有顶部与底部标记。"""
+    doc = fitz.open()
+    for _ in range(3):
+        doc.new_page(width=400, height=600)
+    p1, p2, p3 = doc[0], doc[1], doc[2]
+    p1.insert_text((40, 80), "P1-TOP", fontsize=18)
+    p1.insert_text((40, 580), "P1-BAND", fontsize=18)
+    p2.insert_text((40, 60), "P2-BAND", fontsize=18)
+    p2.insert_text((40, 420), "P2-OTHER", fontsize=18)
+    p3.insert_text((40, 80), "P3-TOP", fontsize=18)
+    p3.insert_text((40, 580), "P3-BAND", fontsize=18)
+    doc.save(path, garbage=4, deflate=True)
+    doc.close()
+
+
+def make_span_layout(path: str, page: int, clip, name: str = "span") -> None:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(
+            '{\n  "paper": "A4", "rows": 1, "columns": 1, "margin": 20, "gap": 0,\n'
+            '  "sources": ["out/test-samples/span.pdf"],\n'
+            '  "fragments": [\n'
+            f'    {{"source": 0, "page": {page}, "clip": {list(clip)}}}\n'
+            "  ]\n}\n"
+        )
+
+
+def check_span_output(path: str):
+    problems = []
+    doc = fitz.open(path)
+    try:
+        if doc.page_count != 1:
+            return [f"跨页条带输出页数 {doc.page_count} != 1"]
+        page = doc[0]
+        text = "".join(page.get_text().split())
+        for word in ("P1-BAND", "P2-BAND"):
+            if word not in text:
+                problems.append(f"输出缺少 {word}：{text[:80]}")
+        for word in ("P1-TOP", "P2-OTHER", "P3-TOP"):
+            if word in text:
+                problems.append(f"输出不应包含 {word}")
+        r1 = page.search_for("P1-BAND")
+        r2 = page.search_for("P2-BAND")
+        if r1 and r2:
+            if not (r1[0].y1 <= r2[0].y0 + 0.5):
+                problems.append(f"顺序不对：P1-BAND y={r1[0].y0:.1f}, P2-BAND y={r2[0].y0:.1f}")
+            if abs(r1[0].x0 - r2[0].x0) > 1.5:
+                problems.append(f"两段左边界不一致：{r1[0].x0:.1f} vs {r2[0].x0:.1f}")
+            if abs(r1[0].width - r2[0].width) > 2.0:
+                problems.append(f"两段宽度不一致：{r1[0].width:.1f} vs {r2[0].width:.1f}")
+    finally:
+        doc.close()
+    return problems
+
+
+def check_span_boundary(path: str):
+    problems = []
+    doc = fitz.open(path)
+    try:
+        text = "".join("".join(p.get_text().split()) for p in doc)
+        if "P1-BAND" not in text:
+            problems.append("页边界输出缺少 P1-BAND")
+        for word in ("P1-TOP", "P2-BAND", "P2-OTHER"):
+            if word in text:
+                problems.append(f"页边界输出不应包含 {word}")
+    finally:
+        doc.close()
+    return problems
+
+
+def check_span_truncate(path: str):
+    problems = []
+    doc = fitz.open(path)
+    try:
+        text = "".join("".join(p.get_text().split()) for p in doc)
+        if "P3-BAND" not in text:
+            problems.append("截断输出缺少 P3-BAND")
+        if "P3-TOP" in text:
+            problems.append("截断输出不应包含 P3-TOP")
+    finally:
+        doc.close()
+    return problems
+
+
 class Case:
     def __init__(self, name, args, expect, pages=None, stderr_has=None, stdout_has=None,
                  verify_plan=None, out_file=None, text_required=None, check=None):
@@ -488,6 +572,36 @@ def cases() -> list[Case]:
             check=lambda: check_no_annot_copy(o("smoke-noannots")),
         ),
         Case(
+            "cross-page-json",
+            ["-m", "pdfmosaic", "cut", "--json", "out/span-layout.json",
+             "-o", o("smoke-span"), "--dump-plan", p("smoke-span")],
+            expect=0, pages=1, out_file=o("smoke-span"),
+            verify_plan=p("smoke-span"), check=lambda: check_span_output(o("smoke-span")),
+        ),
+        Case(
+            "cross-page-boundary",
+            ["-m", "pdfmosaic", "cut", "--json", "out/span-boundary.json",
+             "-o", o("smoke-span-edge")],
+            expect=0, pages=1, out_file=o("smoke-span-edge"),
+            check=lambda: check_span_boundary(o("smoke-span-edge")),
+        ),
+        Case(
+            "cross-page-truncate",
+            ["-m", "pdfmosaic", "cut", "--json", "out/span-truncate.json",
+             "-o", o("smoke-span-trunc")],
+            expect=0, pages=1, out_file=o("smoke-span-trunc"),
+            stderr_has="截断",
+            check=lambda: check_span_truncate(o("smoke-span-trunc")),
+        ),
+        Case(
+            "cross-page-span-option",
+            ["-m", "pdfmosaic", "cut", "out/test-samples/span.pdf",
+             "--span", "1:40,500,360,800", "--layout", "1x1",
+             "-o", o("smoke-span-opt")],
+            expect=0, pages=1, out_file=o("smoke-span-opt"),
+            check=lambda: check_span_output(o("smoke-span-opt")),
+        ),
+        Case(
             "error-template-missing",
             ["-m", "pdfmosaic", "cut", "out/test-samples/sample.pdf", "--template", "no-such-template",
              "-o", "out/smoke-badtpl.pdf"],
@@ -517,6 +631,10 @@ def main() -> int:
     make_overflow_json(os.path.join(OUT, "overflow.json"))
     make_annotated_pdf(os.path.join(TEST_SAMPLES, "annots.pdf"))
     make_annot_layout(os.path.join(OUT, "annot-layout.json"))
+    make_span_pdf(os.path.join(TEST_SAMPLES, "span.pdf"))
+    make_span_layout(os.path.join(OUT, "span-layout.json"), 1, [40, 500, 360, 800])
+    make_span_layout(os.path.join(OUT, "span-boundary.json"), 1, [40, 500, 360, 600])
+    make_span_layout(os.path.join(OUT, "span-truncate.json"), 3, [40, 500, 360, 900])
 
     failures = 0
     total = 0

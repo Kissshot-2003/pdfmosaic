@@ -16,6 +16,11 @@
   Square/Circle/Line/Stamp 等）、URI/文件/内部链接与表单控件，坐标随裁剪/缩放/旋转映射；
   书签重映射到包含源页的第一个输出页，无法映射的丢弃并警告。CLI `--no-annotations` 可关闭。
   smoke 新增 `copy-annotations` / `no-annotations` 用例。
+- 跨页裁切（纵向连续条带）：JSON 中 `clip` 的 y 可超过页高（从起始页顶部连续累加，跨页后接
+  下一页顶部，垂直拼接到同一输出块）；新增 CLI `--span PAGE:X0,Y0,X1,Y1`；超出文档末尾截断并
+  警告，`y1` 恰在页边界按单页处理。`--dump-plan` 写出只读 `spans` 字段，`verify.py` 支持逐段
+  核对文字。smoke 新增 `cross-page-json` / `cross-page-boundary` / `cross-page-truncate` /
+  `cross-page-span-option`。GUI 暂未提供跨页选择（计划在画布拖出条带）。
 
 ### Changed
 
