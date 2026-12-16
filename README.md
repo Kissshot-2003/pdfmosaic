@@ -371,6 +371,7 @@ python -m pdfmosaic cut [输入PDF ...] [选项] -o 输出.pdf
 ```
 python -m pdfmosaic batch a.pdf b.pdf --template a4-2x2 -o outdir
 python -m pdfmosaic batch a.pdf b.pdf --template a4-2x2 --merge -o outdir
+python -m pdfmosaic batch a.pdf b.pdf --template a4-2x2 --jobs 4 -o outdir
 python -m pdfmosaic batch a.pdf --cut 2x2 --layout 3x3 --paper A4 -o outdir
 ```
 
@@ -384,6 +385,7 @@ python -m pdfmosaic batch a.pdf --cut 2x2 --layout 3x3 --paper A4 -o outdir
 | `--paper/--margin/--gap` | 覆盖模板对应值 |
 | `--merge` | 合并为一个 `merged-cut.pdf`（默认每个文件输出 `<原名>-cut.pdf`） |
 | `--no-annotations` | 不复制注释/链接/表单/书签（默认复制） |
+| `--jobs N` | 并行处理的文件数（默认 `min(文件数, CPU 数)`；`--jobs 1` 串行）。`--merge` 与单文件时忽略；每个文件独立打开/写出，输出名预先分配不覆盖，结果按输入顺序汇总 |
 | `-q/-v` | 只输出错误 / 输出更多细节 |
 
 - 单个文件不存在、加密或损坏 → 记入失败列表，**不中断整批**；

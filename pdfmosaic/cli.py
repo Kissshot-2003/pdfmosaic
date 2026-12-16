@@ -177,6 +177,13 @@ def build_parser() -> argparse.ArgumentParser:
     batch.add_argument("--gap", default=None, help="覆盖模板间距")
     batch.add_argument("--merge", action="store_true", help="合并为一个 PDF（merged-cut.pdf）")
     batch.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        metavar="N",
+        help="并行处理的文件数（默认 min(文件数, CPU 数)；--jobs 1 串行）",
+    )
+    batch.add_argument(
         "--no-annotations",
         action="store_true",
         help="不复制注释/链接/表单控件/书签（默认复制）",
@@ -458,6 +465,12 @@ def cmd_batch(args: argparse.Namespace) -> int:
 
     grid = _grid_from_args(args, layout_rows, layout_cols, template)
 
+    jobs = args.jobs
+    if jobs is None:
+        jobs = min(len(args.inputs), os.cpu_count() or 1)
+    if jobs < 1:
+        raise ParameterError(f"--jobs 必须 >= 1：{jobs}")
+
     result = run_batch(
         list(args.inputs),
         args.output_dir,
@@ -466,6 +479,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
         cut_cols,
         merge=args.merge,
         copy_annotations=not getattr(args, "no_annotations", False),
+        jobs=jobs,
     )
 
     rep.note(

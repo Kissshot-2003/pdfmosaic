@@ -6,6 +6,7 @@ GUI 与 CLI 共用：只依赖 engine/planning/geometry，不依赖 Qt。
 from __future__ import annotations
 
 import os
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -67,8 +68,166 @@ def _unique_path(directory: str, filename: str) -> str:
     return path
 
 
+def _unique_path_reserved(directory: str, filename: str, reserved: set[str]) -> str:
+    base, ext = os.path.splitext(filename)
+    path = os.path.join(directory, filename)
+    index = 2
+    while os.path.exists(path) or os.path.normcase(os.path.abspath(path)) in reserved:
+        path = os.path.join(directory, f"{base}-{index}{ext}")
+        index += 1
+    reserved.add(os.path.normcase(os.path.abspath(path)))
+    return path
+
+
 def _stem(path: str) -> str:
     return os.path.splitext(os.path.basename(path))[0] or "output"
+
+
+def _process_one(
+    path: str,
+    output_path: str,
+    grid: Grid,
+    cut_rows: int,
+    cut_cols: int,
+    copy_annotations: bool,
+) -> BatchItem:
+    """并行批量的单文件任务：只做计算与写文件，不碰 UI/共享状态。"""
+    item = BatchItem(input_path=str(path))
+    if not os.path.isfile(path):
+        item.error = "文件不存在"
+        return item
+    src = None
+    try:
+        src = open_source(os.path.abspath(path), "normalize", Reporter(quiet=True))
+        if src.usable_count == 0:
+            item.error = "没有可用页面"
+            return item
+        plan = plan_from_cut([src.info()], grid, cut_rows, cut_cols)
+        doc = compose(plan, [src], copy_annotations=copy_annotations)
+        try:
+            save_document(doc, output_path)
+            page_count = doc.page_count
+        finally:
+            doc.close()
+        item.ok = True
+        item.pages = page_count
+        item.fragments = plan.fragment_count
+        item.output_path = output_path
+    except Exception as exc:  # noqa: BLE001 - 单文件失败不中断
+        item.error = str(exc)
+    finally:
+        if src is not None:
+            try:
+                src.close()
+            except Exception:  # noqa: BLE001
+                pass
+    return item
+
+
+def _run_separate_parallel(
+    paths: list[str],
+    output_dir: str,
+    grid: Grid,
+    cut_rows: int,
+    cut_cols: int,
+    copy_annotations: bool,
+    jobs: int,
+    progress: ProgressHook | None,
+) -> BatchResult:
+    """并行逐文件处理（进程池）：输出路径预先分配，结果按输入顺序汇总。
+
+    PyMuPDF 的多数调用在持有 GIL 的路径上，线程池难以加速；进程池可真正并行。
+    若进程池不可用（受限环境等）回退到线程池。
+    """
+    reserved: set[str] = set()
+    outputs: list[str] = []
+    total = len(paths)
+    for index, path in enumerate(paths):
+        outputs.append(
+            _unique_path_reserved(output_dir, f"{_stem(str(path))}-cut.pdf", reserved)
+        )
+        if progress is not None:
+            progress(index, total, str(path))
+    try:
+        with ProcessPoolExecutor(max_workers=max(1, jobs)) as pool:
+            futures = [
+                pool.submit(
+                    _process_one,
+                    str(path),
+                    outputs[index],
+                    grid,
+                    cut_rows,
+                    cut_cols,
+                    copy_annotations,
+                )
+                for index, path in enumerate(paths)
+            ]
+            items: list[BatchItem] = [
+                BatchItem(input_path=str(path)) for path in paths
+            ]
+            for index, future in enumerate(futures):
+                try:
+                    items[index] = future.result()
+                except Exception as exc:  # noqa: BLE001
+                    items[index].error = str(exc)
+    except Exception:  # noqa: BLE001 - 进程池不可用时回退线程池
+        for out_path in outputs:
+            if os.path.exists(out_path):
+                try:
+                    os.remove(out_path)
+                except OSError:
+                    pass
+        return _run_separate_threads(
+            paths, output_dir, grid, cut_rows, cut_cols,
+            copy_annotations, jobs, None,
+        )
+    return BatchResult(items=items)
+
+
+def _run_separate_threads(
+    paths: list[str],
+    output_dir: str,
+    grid: Grid,
+    cut_rows: int,
+    cut_cols: int,
+    copy_annotations: bool,
+    jobs: int,
+    progress: ProgressHook | None,
+) -> BatchResult:
+    """线程池回退实现（结构同进程池：预分配输出、按输入顺序汇总）。"""
+    result = BatchResult()
+    reserved: set[str] = set()
+    outputs: list[str] = []
+    total = len(paths)
+    for index, path in enumerate(paths):
+        outputs.append(
+            _unique_path_reserved(output_dir, f"{_stem(str(path))}-cut.pdf", reserved)
+        )
+        if progress is not None:
+            progress(index, total, str(path))
+    items: list[BatchItem] = [
+        BatchItem(input_path=str(path)) for path in paths
+    ]
+    with ThreadPoolExecutor(max_workers=max(1, jobs)) as pool:
+        futures = [
+            pool.submit(
+                _process_one,
+                str(path),
+                outputs[index],
+                grid,
+                cut_rows,
+                cut_cols,
+                copy_annotations,
+            )
+            for index, path in enumerate(paths)
+        ]
+        for index, future in enumerate(futures):
+            try:
+                items[index] = future.result()
+            except Exception as exc:  # noqa: BLE001
+                items[index].error = str(exc)
+    result.items = items
+    return result
 
 
 def run_batch(
@@ -81,14 +240,28 @@ def run_batch(
     progress: ProgressHook | None = None,
     stop_on_error: bool = False,
     copy_annotations: bool = True,
+    jobs: int = 1,
 ) -> BatchResult:
     """批量切割。
 
     - 每个可读文件输出 ``<原名>-cut.pdf``（merge 时改为 ``merged-cut.pdf``）；
     - 文件不存在 / 加密 / 损坏 → 记入失败列表并继续（``stop_on_error=True`` 时中止）；
-    - ``progress(index, total, path)`` 在每个文件开始时回调（index 从 0 开始）。
+    - ``progress(index, total, path)`` 在每个文件开始时回调（index 从 0 开始）；
+    - ``jobs > 1`` 且非 merge、非 stop_on_error 时并行处理各文件（每个文件独立打开/写出，
+      结果按输入顺序排列；输出文件名预先分配避免互相覆盖）。GUI 批量默认 ``jobs=1``。
     """
     os.makedirs(output_dir, exist_ok=True)
+    if not merge and not stop_on_error and jobs > 1 and len(paths) > 1:
+        return _run_separate_parallel(
+            [str(p) for p in paths],
+            output_dir,
+            grid,
+            cut_rows,
+            cut_cols,
+            copy_annotations,
+            jobs,
+            progress,
+        )
     result = BatchResult()
     sources: list[SourceDoc] = []
     source_index: dict[int, int] = {}

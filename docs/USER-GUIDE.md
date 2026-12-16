@@ -140,7 +140,12 @@ PDFMosaic.exe cut a.pdf --span 1:40,500,360,800 --layout 1x1 -o 条带.pdf  :: �
 ```bat
 PDFMosaic.exe batch a.pdf b.pdf --template a4-2x2 -o out
 PDFMosaic.exe batch a.pdf b.pdf --template a4-2x2 --merge -o out
+PDFMosaic.exe batch a.pdf b.pdf --template a4-2x2 --jobs 4 -o out
 ```
+
+- `--jobs N`：并行处理文件数（默认 `min(文件数, CPU 数)`，`--jobs 1` 串行）；每个文件独立输出，
+  结果按输入顺序汇总，失败文件不影响其它文件；`--merge` 时按串行处理。
+- GUI 的「批量处理」对话框目前保持串行（在工作线程化之前避免界面卡死）。
 
 ---
 

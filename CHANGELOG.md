@@ -21,6 +21,10 @@
   警告，`y1` 恰在页边界按单页处理。`--dump-plan` 写出只读 `spans` 字段，`verify.py` 支持逐段
   核对文字。smoke 新增 `cross-page-json` / `cross-page-boundary` / `cross-page-truncate` /
   `cross-page-span-option`。GUI 暂未提供跨页选择（计划在画布拖出条带）。
+- 批量并行：`batch --jobs N`（默认 `min(文件数, CPU 数)`，`--jobs 1` 串行）。进程池并行（PyMuPDF
+  受 GIL 限制，线程池难加速；进程池不可用时回退线程池），每个文件独立打开/写出，输出路径预先
+  分配避免覆盖，结果按输入顺序汇总，错误文件不影响其它文件；`--merge`/`stop_on_error` 保持串行。
+  smoke 新增 `batch-jobs-1` / `batch-jobs-4`（逐页文字+像素一致）与并行下的失败隔离。
 
 ### Changed
 

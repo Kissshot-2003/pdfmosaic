@@ -320,6 +320,32 @@ def make_span_layout(path: str, page: int, clip, name: str = "span") -> None:
         )
 
 
+def check_batch_same(dir_a: str, dir_b: str):
+    problems = []
+    for name in ("sample-cut.pdf", "extra-cut.pdf"):
+        pa = os.path.join(dir_a, name)
+        pb = os.path.join(dir_b, name)
+        if not (os.path.isfile(pa) and os.path.isfile(pb)):
+            return []
+        da, db = fitz.open(pa), fitz.open(pb)
+        try:
+            if da.page_count != db.page_count:
+                problems.append(f"{name} 页数不同：{da.page_count} vs {db.page_count}")
+                continue
+            for i in range(da.page_count):
+                ta = "".join(da[i].get_text().split())
+                tb = "".join(db[i].get_text().split())
+                if ta != tb:
+                    problems.append(f"{name} 第{i + 1}页文字不同")
+                xa, xb = da[i].get_pixmap(), db[i].get_pixmap()
+                if (xa.width, xa.height) != (xb.width, xb.height) or xa.samples != xb.samples:
+                    problems.append(f"{name} 第{i + 1}页像素不同")
+        finally:
+            da.close()
+            db.close()
+    return problems
+
+
 def check_span_output(path: str):
     problems = []
     doc = fitz.open(path)
@@ -537,9 +563,26 @@ def cases() -> list[Case]:
             out_file="out/smoke-batch-merge/merged-cut.pdf", pages=3,
         ),
         Case(
+            "batch-jobs-1",
+            ["-m", "pdfmosaic", "batch", "out/test-samples/sample.pdf",
+             "out/test-samples/extra.pdf", "--template", "a4-2x2", "--jobs", "1",
+             "-o", "out/smoke-batch-j1"],
+            expect=0, pages=2,
+            out_file="out/smoke-batch-j1/sample-cut.pdf",
+        ),
+        Case(
+            "batch-jobs-4",
+            ["-m", "pdfmosaic", "batch", "out/test-samples/sample.pdf",
+             "out/test-samples/extra.pdf", "--template", "a4-2x2", "--jobs", "4",
+             "-o", "out/smoke-batch-j4"],
+            expect=0, pages=2,
+            out_file="out/smoke-batch-j4/sample-cut.pdf",
+            check=lambda: check_batch_same("out/smoke-batch-j1", "out/smoke-batch-j4"),
+        ),
+        Case(
             "batch-partial-failure",
             ["-m", "pdfmosaic", "batch", "out/test-samples/sample.pdf", "out/test-samples/locked.pdf",
-             "out/does-not-exist.pdf", "--template", "a4-2x2",
+             "out/does-not-exist.pdf", "--template", "a4-2x2", "--jobs", "4",
              "-o", "out/smoke-batch-partial"],
             expect=0, stdout_has="失败 2",
             out_file="out/smoke-batch-partial/sample-cut.pdf", pages=2,
@@ -616,7 +659,10 @@ def main() -> int:
         only = sys.argv[sys.argv.index("-k") + 1]
 
     os.makedirs(OUT, exist_ok=True)
-    for stale in ("out/smoke-batch", "out/smoke-batch-merge", "out/smoke-batch-partial"):
+    for stale in (
+        "out/smoke-batch", "out/smoke-batch-merge", "out/smoke-batch-partial",
+        "out/smoke-batch-j1", "out/smoke-batch-j4",
+    ):
         shutil.rmtree(os.path.join(ROOT, stale), ignore_errors=True)
     subprocess.run(
         [sys.executable, "tests/make_sample.py", "--out", "out/test-samples"],

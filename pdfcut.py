@@ -4,6 +4,7 @@
 不会静默失败。请改用 ``python -m pdfmosaic`` 或 ``dist\\PDFMosaic.exe``。
 """
 
+import multiprocessing
 import sys
 
 MESSAGE = "PDFCut 已更名为 PDFMosaic，请改用 python -m pdfmosaic"
@@ -17,4 +18,5 @@ def main(argv: list[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
+    multiprocessing.freeze_support()
     sys.exit(main())
