@@ -359,6 +359,7 @@ python -m pdfmosaic cut [输入PDF ...] [选项] -o 输出.pdf
 | `--skip-rotated` | 跳过 `rotation != 0` 的页并提示 |
 | `--no-normalize-rotation` | 不归一化旋转页（排查用，可能错位） |
 | `--dry-run` | 只打印规划，不写 PDF |
+| `--no-annotations` | 不复制注释/链接/表单/书签（默认复制落在片段内的对象） |
 | `--dump-plan PATH` | 把实际规划写成 JSON（便于复查/GUI 复用） |
 | `--preview PNG` | 导出后把第 1 页渲染成 PNG |
 | `--dpi N` | 预览分辨率，默认 96 |
@@ -381,11 +382,18 @@ python -m pdfmosaic batch a.pdf --cut 2x2 --layout 3x3 --paper A4 -o outdir
 | `--layout RxC` | 覆盖输出网格（默认取模板 `rows×cols`） |
 | `--paper/--margin/--gap` | 覆盖模板对应值 |
 | `--merge` | 合并为一个 `merged-cut.pdf`（默认每个文件输出 `<原名>-cut.pdf`） |
+| `--no-annotations` | 不复制注释/链接/表单/书签（默认复制） |
 | `-q/-v` | 只输出错误 / 输出更多细节 |
 
 - 单个文件不存在、加密或损坏 → 记入失败列表，**不中断整批**；
 - 有成功即退出码 0，全部失败为 1；
 - 输出重名时自动追加 `-2`、`-3`。
+
+> **注释/链接/表单/书签（默认开启）**：落在片段裁剪区域内的 highlight、文本注释、
+> FreeText、方形/圆形/线条、Stamp 等注释，URI/文件/内部跳转链接，以及表单控件会复制到
+> 输出页对应位置并随裁剪/缩放/旋转映射坐标；区域外的丢弃。书签保留指向被切割页的条目，
+> 重映射到包含该源页的第一个输出页，无法映射的丢弃并给出警告。`--no-annotations` 可关闭。
+> 跨页条带片段暂不复制注释。
 
 ### 5.3 `preview`：PDF 页面转 PNG
 

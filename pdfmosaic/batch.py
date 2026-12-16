@@ -80,6 +80,7 @@ def run_batch(
     merge: bool = False,
     progress: ProgressHook | None = None,
     stop_on_error: bool = False,
+    copy_annotations: bool = True,
 ) -> BatchResult:
     """批量切割。
 
@@ -124,15 +125,23 @@ def run_batch(
 
     try:
         if merge:
-            _run_merge(result, sources, infos, source_index, output_dir, grid, cut_rows, cut_cols)
+            _run_merge(
+                result, sources, infos, source_index, output_dir, grid, cut_rows,
+                cut_cols, copy_annotations,
+            )
         else:
-            _run_separate(result, sources, source_index, output_dir, grid, cut_rows, cut_cols)
+            _run_separate(
+                result, sources, source_index, output_dir, grid, cut_rows, cut_cols,
+                copy_annotations,
+            )
     finally:
         close_sources(sources)
     return result
 
 
-def _run_separate(result, sources, source_index, output_dir, grid, cut_rows, cut_cols):
+def _run_separate(
+    result, sources, source_index, output_dir, grid, cut_rows, cut_cols, copy_annotations=True
+):
     for input_index, item in enumerate(result.items):
         if item.error:
             continue
@@ -143,7 +152,7 @@ def _run_separate(result, sources, source_index, output_dir, grid, cut_rows, cut
         try:
             plan = plan_from_cut([src.info()], grid, cut_rows, cut_cols)
             output = _unique_path(output_dir, f"{_stem(item.input_path)}-cut.pdf")
-            doc = compose(plan, [src])
+            doc = compose(plan, [src], copy_annotations=copy_annotations)
             try:
                 save_document(doc, output)
                 page_count = doc.page_count
@@ -157,7 +166,10 @@ def _run_separate(result, sources, source_index, output_dir, grid, cut_rows, cut
             item.error = str(exc)
 
 
-def _run_merge(result, sources, infos, source_index, output_dir, grid, cut_rows, cut_cols):
+def _run_merge(
+    result, sources, infos, source_index, output_dir, grid, cut_rows, cut_cols,
+    copy_annotations=True,
+):
     specs: list[FragmentSpec] = []
     per_file_fragments: dict[int, int] = {}
     for input_index, item in enumerate(result.items):
@@ -193,7 +205,7 @@ def _run_merge(result, sources, infos, source_index, output_dir, grid, cut_rows,
         pages = paginate(specs, grid)
         plan = Plan(grid=grid, pages=pages, source_paths=[s.path for s in sources])
         output = _unique_path(output_dir, "merged-cut.pdf")
-        doc = compose(plan, sources)
+        doc = compose(plan, sources, copy_annotations=copy_annotations)
         try:
             save_document(doc, output)
             page_count = doc.page_count

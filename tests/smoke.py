@@ -115,9 +115,187 @@ def make_overflow_json(path: str) -> None:
         )
 
 
+def make_annotated_pdf(path: str) -> None:
+    """注释/链接/表单/书签样例：3 页 400x600。"""
+    doc = fitz.open()
+    for _ in range(3):
+        doc.new_page(width=400, height=600)
+    p1, p2, p3 = doc[0], doc[1], doc[2]
+    p1.insert_text((40, 60), "TOP KEEP", fontsize=18)
+    p1.insert_text((40, 450), "BOTTOM KEEP", fontsize=18)
+    h = p1.add_highlight_annot(fitz.Rect(40, 40, 200, 70))
+    h.set_info(content="HL-TOP")
+    h.set_colors(stroke=(1, 1, 0))
+    h.update()
+    t = p1.add_text_annot((60, 120), "NOTE-TOP")
+    t.update()
+    ft = p1.add_freetext_annot(fitz.Rect(60, 420, 240, 470), "FT-BOTTOM")
+    ft.update()
+    sq = p1.add_rect_annot(fitz.Rect(60, 350, 180, 400))
+    sq.set_info(content="SQ-BOTTOM")
+    sq.update()
+    p1.insert_link(
+        {"kind": fitz.LINK_URI, "from": fitz.Rect(100, 150, 250, 180),
+         "uri": "https://example.com/top"}
+    )
+    p1.insert_link(
+        {"kind": fitz.LINK_URI, "from": fitz.Rect(100, 500, 250, 530),
+         "uri": "https://example.com/bottom"}
+    )
+    p1.insert_link(
+        {"kind": fitz.LINK_GOTO, "from": fitz.Rect(260, 150, 380, 180), "page": 1}
+    )
+    w1 = fitz.Widget()
+    w1.field_type = fitz.PDF_WIDGET_TYPE_TEXT
+    w1.field_name = "field_top"
+    w1.field_value = "TOP"
+    w1.rect = fitz.Rect(100, 200, 300, 230)
+    p1.add_widget(w1)
+    w2 = fitz.Widget()
+    w2.field_type = fitz.PDF_WIDGET_TYPE_TEXT
+    w2.field_name = "field_bottom"
+    w2.field_value = "BOT"
+    w2.rect = fitz.Rect(100, 540, 300, 570)
+    p1.add_widget(w2)
+
+    p2.insert_text((40, 60), "PAGE TWO", fontsize=18)
+    p3.insert_text((40, 60), "PAGE THREE", fontsize=18)
+
+    doc.set_toc([[1, "Chapter 1", 1], [1, "Chapter 2", 2], [1, "Chapter 3", 3]])
+    doc.save(path, garbage=4, deflate=True)
+    doc.close()
+
+
+def make_annot_layout(path: str) -> None:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(
+            '{\n  "paper": "A4", "rows": 1, "columns": 2, "margin": 20, "gap": 10,\n'
+            '  "sources": ["out/test-samples/annots.pdf"],\n'
+            '  "fragments": [\n'
+            '    {"source": 0, "page": 1, "clip": [0, 0, 400, 300]},\n'
+            '    {"source": 0, "page": 1, "clip": [0, 300, 400, 600]},\n'
+            '    {"source": 0, "page": 3, "clip": [0, 0, 400, 600]}\n'
+            "  ]\n}\n"
+        )
+
+
+def _cell_rects(page):
+    margin, gap, cols = 20.0, 10.0, 2
+    w = page.rect.width
+    h = page.rect.height
+    cw = (w - 2 * margin - gap) / cols
+    return [
+        fitz.Rect(margin + i * (cw + gap), margin, margin + i * (cw + gap) + cw, h - margin)
+        for i in range(cols)
+    ]
+
+
+def check_annot_copy(path: str):
+    problems = []
+    doc = fitz.open(path)
+    try:
+        if doc.page_count != 2:
+            return [f"页数 {doc.page_count} != 2"]
+        p0 = doc[0]
+        cells = _cell_rects(p0)
+        annots = list(p0.annots())
+        by_type = {}
+        for a in annots:
+            by_type.setdefault(a.type[1], []).append(a)
+        contents = {a.info.get("content", ""): a for a in annots}
+
+        for need in ("Highlight", "Text", "FreeText", "Square"):
+            if need not in by_type:
+                problems.append(f"缺少 {need} 注释（实际 {sorted(by_type)}）")
+        if "HL-TOP" not in contents:
+            problems.append("缺少 highlight 内容 HL-TOP")
+        if "NOTE-TOP" not in contents:
+            problems.append("缺少 text 注释 NOTE-TOP")
+        if "FT-BOTTOM" not in contents:
+            problems.append("缺少 FreeText FT-BOTTOM")
+        if "SQ-BOTTOM" not in contents:
+            problems.append("缺少 Square SQ-BOTTOM")
+
+        def center(a):
+            r = fitz.Rect(a.rect)
+            return fitz.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+
+        for key in ("HL-TOP", "NOTE-TOP"):
+            if key in contents and not cells[0].contains(center(contents[key])):
+                problems.append(f"{key} 未落在上方单元格：{contents[key].rect}")
+        for key in ("FT-BOTTOM", "SQ-BOTTOM"):
+            if key in contents and not cells[1].contains(center(contents[key])):
+                problems.append(f"{key} 未落在下方单元格：{contents[key].rect}")
+
+        # 链接：两条 URI 在各自单元格，GOTO（目标第2页未切割）应丢弃
+        links = p0.get_links()
+        uris = {l.get("uri"): l for l in links if l.get("kind") == fitz.LINK_URI}
+        if set(uris) != {"https://example.com/top", "https://example.com/bottom"}:
+            problems.append(f"URI 链接不符合预期：{sorted(uris)}")
+        else:
+            top_c = fitz.Point((uris["https://example.com/top"]["from"].x0 + uris["https://example.com/top"]["from"].x1) / 2,
+                               (uris["https://example.com/top"]["from"].y0 + uris["https://example.com/top"]["from"].y1) / 2)
+            bot_c = fitz.Point((uris["https://example.com/bottom"]["from"].x0 + uris["https://example.com/bottom"]["from"].x1) / 2,
+                               (uris["https://example.com/bottom"]["from"].y0 + uris["https://example.com/bottom"]["from"].y1) / 2)
+            if not cells[0].contains(top_c):
+                problems.append("顶部链接位置不在单元格 0")
+            if not cells[1].contains(bot_c):
+                problems.append("底部链接位置不在单元格 1")
+        if any(l.get("kind") == fitz.LINK_GOTO for l in links):
+            problems.append("指向未切割页的 GOTO 链接应被丢弃")
+
+        # 表单控件
+        widgets = {w.field_name: w for w in (p0.widgets() or [])}
+        if set(widgets) != {"field_top", "field_bottom"}:
+            problems.append(f"表单字段不符合预期：{sorted(widgets)}")
+        else:
+            if widgets["field_top"].field_value != "TOP":
+                problems.append("field_top 值不是 TOP")
+            if widgets["field_bottom"].field_value != "BOT":
+                problems.append("field_bottom 值不是 BOT")
+            for name, cell_idx in (("field_top", 0), ("field_bottom", 1)):
+                w = widgets[name]
+                r = fitz.Rect(w.rect)
+                c = fitz.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)
+                if not cells[cell_idx].contains(c):
+                    problems.append(f"{name} 位置不在单元格 {cell_idx}")
+
+        # 第 2 页（源第 3 页）无注释
+        if list(doc[1].annots()):
+            problems.append("输出第 2 页不应有注释")
+
+        # 书签：Chapter 1 → 1，Chapter 3 → 2，Chapter 2 丢弃
+        toc = doc.get_toc(simple=True)
+        titles = [(t[1], t[2]) for t in toc]
+        if titles != [("Chapter 1", 1), ("Chapter 3", 2)]:
+            problems.append(f"书签映射不符合预期：{titles}")
+    finally:
+        doc.close()
+    return problems
+
+
+def check_no_annot_copy(path: str):
+    problems = []
+    doc = fitz.open(path)
+    try:
+        for i in range(doc.page_count):
+            page = doc[i]
+            if list(page.annots()):
+                problems.append(f"第{i + 1}页不应有注释")
+            if page.get_links():
+                problems.append(f"第{i + 1}页不应有链接")
+            if list(page.widgets() or []):
+                problems.append(f"第{i + 1}页不应有表单")
+        if doc.get_toc():
+            problems.append(f"关闭复制后不应有书签：{doc.get_toc()}")
+    finally:
+        doc.close()
+    return problems
+
+
 class Case:
     def __init__(self, name, args, expect, pages=None, stderr_has=None, stdout_has=None,
-                 verify_plan=None, out_file=None, text_required=None):
+                 verify_plan=None, out_file=None, text_required=None, check=None):
         self.name = name
         self.args = args
         self.expect = expect
@@ -127,6 +305,7 @@ class Case:
         self.verify_plan = verify_plan
         self.out_file = out_file
         self.text_required = text_required
+        self.check = check
 
 
 def cases() -> list[Case]:
@@ -294,6 +473,21 @@ def cases() -> list[Case]:
             expect=0, out_file="out/smoke-cut-tpl2.pdf", pages=1,
         ),
         Case(
+            "copy-annotations",
+            ["-m", "pdfmosaic", "cut", "--json", "out/annot-layout.json",
+             "-o", o("smoke-annots"), "--dump-plan", p("smoke-annots")],
+            expect=0, pages=2, out_file=o("smoke-annots"),
+            verify_plan=p("smoke-annots"), stderr_has="书签",
+            check=lambda: check_annot_copy(o("smoke-annots")),
+        ),
+        Case(
+            "no-annotations",
+            ["-m", "pdfmosaic", "cut", "--json", "out/annot-layout.json",
+             "--no-annotations", "-o", o("smoke-noannots")],
+            expect=0, pages=2, out_file=o("smoke-noannots"),
+            check=lambda: check_no_annot_copy(o("smoke-noannots")),
+        ),
+        Case(
             "error-template-missing",
             ["-m", "pdfmosaic", "cut", "out/test-samples/sample.pdf", "--template", "no-such-template",
              "-o", "out/smoke-badtpl.pdf"],
@@ -321,6 +515,8 @@ def main() -> int:
     make_zero_page_pdf(os.path.join(TEST_SAMPLES, "zero.pdf"))
     make_bad_json(os.path.join(OUT, "bad.json"))
     make_overflow_json(os.path.join(OUT, "overflow.json"))
+    make_annotated_pdf(os.path.join(TEST_SAMPLES, "annots.pdf"))
+    make_annot_layout(os.path.join(OUT, "annot-layout.json"))
 
     failures = 0
     total = 0
@@ -353,6 +549,8 @@ def main() -> int:
             missing = [t for t in case.text_required if t not in all_text]
             if missing:
                 problems.append(f"输出缺少文字：{missing}")
+        if case.check is not None:
+            problems.extend(case.check())
         if case.verify_plan:
             v = run(["tests/verify.py", "--output", case.out_file, "--plan", case.verify_plan])
             if v.returncode != 0:

@@ -196,14 +196,262 @@ def close_sources(sources: list[SourceDoc]) -> None:
             pass
 
 
-def compose(plan: Plan, sources: list[SourceDoc], on_overflow=None) -> fitz.Document:
+def _fragment_mapper(
+    clip: fitz.Rect, target: fitz.Rect, rotate: int, scale: str
+):
+    """返回 (point_fn, rect_fn)：源页显示坐标 → 输出页坐标。
+
+    与 ``show_pdf_page(target, ..., clip=clip, keep_proportion=(scale=='fit'),
+    rotate=rotate)`` 的放置规则一致（等比居中 / 拉伸 + 旋转）。
+    """
+    cw, ch = clip.width, clip.height
+    tw, th = target.width, target.height
+    if cw <= 0 or ch <= 0 or tw <= 0 or th <= 0:
+        return None
+    r = rotate % 360
+    eff_w, eff_h = (ch, cw) if r in (90, 270) else (cw, ch)
+    if scale == "fit":
+        sx = sy = min(tw / eff_w, th / eff_h)
+    else:
+        sx, sy = tw / eff_w, th / eff_h
+    dw, dh = eff_w * sx, eff_h * sy
+    ox = target.x0 + (tw - dw) / 2.0
+    oy = target.y0 + (th - dh) / 2.0
+    cx = clip.x0 + cw / 2.0
+    cy = clip.y0 + ch / 2.0
+
+    def point(x: float, y: float) -> tuple[float, float]:
+        u, v = x - cx, y - cy
+        if r == 90:
+            u, v = -v, u
+        elif r == 180:
+            u, v = -u, -v
+        elif r == 270:
+            u, v = v, -u
+        return ox + dw / 2.0 + u * sx, oy + dh / 2.0 + v * sy
+
+    def rect(rr: fitz.Rect) -> fitz.Rect:
+        pts = [
+            point(rr.x0, rr.y0),
+            point(rr.x1, rr.y0),
+            point(rr.x1, rr.y1),
+            point(rr.x0, rr.y1),
+        ]
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        return fitz.Rect(min(xs), min(ys), max(xs), max(ys))
+
+    return point, rect
+
+
+def _copy_annotations(
+    out_page: fitz.Page,
+    src_page: fitz.Page,
+    clip: fitz.Rect,
+    mapper,
+    page_map: dict[tuple[int, int], int],
+    spec,
+    stats: dict,
+) -> None:
+    """复制落在 clip 内的注释、链接与表单控件（默认行为）。"""
+    rect_fn = mapper[1]
+
+    # 1) 注释
+    try:
+        annots = list(src_page.annots() or [])
+    except Exception:  # noqa: BLE001
+        annots = []
+    for annot in annots:
+        try:
+            rect = fitz.Rect(annot.rect)
+            inter = rect & clip
+            if inter.is_empty:
+                continue
+            mapped = rect_fn(inter)
+            if mapped.is_empty:
+                continue
+            name = annot.type[1]
+            content = (annot.info or {}).get("content", "")
+            new = None
+            if name == "Highlight":
+                new = out_page.add_highlight_annot(mapped)
+            elif name == "Underline":
+                new = out_page.add_underline_annot(mapped)
+            elif name == "StrikeOut":
+                new = out_page.add_strikeout_annot(mapped)
+            elif name == "Squiggly":
+                new = out_page.add_squiggly_annot(mapped)
+            elif name == "Text":
+                new = out_page.add_text_annot(mapped.tl, content)
+            elif name == "FreeText":
+                new = out_page.add_freetext_annot(mapped, content)
+            elif name == "Square":
+                new = out_page.add_rect_annot(mapped)
+            elif name == "Circle":
+                new = out_page.add_circle_annot(mapped)
+            elif name == "Line":
+                new = out_page.add_line_annot(mapped.tl, mapped.br)
+            elif name == "Stamp":
+                new = out_page.add_stamp_annot(mapped)
+            if new is None:
+                stats["annot_skipped"] += 1
+                continue
+            info = annot.info or {}
+            patch = {k: info[k] for k in ("content", "title", "subject") if info.get(k)}
+            if patch:
+                new.set_info(patch)
+            colors = annot.colors or {}
+            stroke = colors.get("stroke") or []
+            fill = colors.get("fill") or []
+            if stroke or fill:
+                new.set_colors(stroke=stroke, fill=fill)
+            opacity = getattr(annot, "opacity", None)
+            if isinstance(opacity, (int, float)) and 0 < opacity < 1:
+                new.set_opacity(opacity)
+            border = getattr(annot, "border", None) or {}
+            if border.get("width"):
+                new.set_border(width=border["width"])
+            new.update()
+            stats["annots"] += 1
+        except Exception:  # noqa: BLE001 - 单个注释失败不影响导出
+            stats["annot_skipped"] += 1
+
+    # 2) 链接
+    try:
+        links = list(src_page.get_links() or [])
+    except Exception:  # noqa: BLE001
+        links = []
+    for link in links:
+        try:
+            rect = fitz.Rect(link.get("from"))
+            inter = rect & clip
+            if inter.is_empty:
+                continue
+            mapped = rect_fn(inter)
+            kind = link.get("kind")
+            new_link: dict = {"kind": kind, "from": mapped}
+            if kind == fitz.LINK_GOTO:
+                target = link.get("page")
+                if target is None:
+                    continue
+                out_pno = page_map.get((spec.doc_index, int(target)))
+                if out_pno is None:
+                    stats["links_skipped"] += 1
+                    continue
+                new_link["page"] = out_pno
+            elif kind == fitz.LINK_URI:
+                uri = link.get("uri")
+                if not uri:
+                    continue
+                new_link["uri"] = uri
+            elif kind == fitz.LINK_LAUNCH:
+                file = link.get("file")
+                if not file:
+                    continue
+                new_link["file"] = file
+            elif kind == fitz.LINK_NAMED:
+                name = link.get("name")
+                if not name:
+                    continue
+                new_link["name"] = name
+            else:
+                continue
+            out_page.insert_link(new_link)
+            stats["links"] += 1
+        except Exception:  # noqa: BLE001
+            stats["links_skipped"] += 1
+
+    # 3) 表单控件（跨页复制后按映射矩形移动并写回）
+    try:
+        widgets = list(src_page.widgets() or [])
+    except Exception:  # noqa: BLE001
+        widgets = []
+    for widget in widgets:
+        try:
+            rect = fitz.Rect(widget.rect)
+            inter = rect & clip
+            if inter.is_empty:
+                continue
+            mapped = rect_fn(inter)
+            if mapped.is_empty:
+                continue
+            before = {w.xref for w in (out_page.widgets() or [])}
+            out_page.add_widget(widget)
+            for new_widget in out_page.widgets() or []:
+                if new_widget.xref not in before:
+                    new_widget.rect = mapped
+                    new_widget.update()
+                    break
+            stats["widgets"] += 1
+        except Exception:  # noqa: BLE001
+            stats["widgets_skipped"] += 1
+
+
+def _copy_toc(out: fitz.Document, sources, page_map: dict[tuple[int, int], int], on_warn) -> int:
+    """把源书签映射到输出页：目标页未出现在输出中的条目丢弃并提示。"""
+    used_docs = {doc_index for doc_index, _ in page_map}
+    toc: list[list] = []
+    dropped = 0
+    for doc_index in sorted(used_docs):
+        if not (0 <= doc_index < len(sources)):
+            continue
+        src = sources[doc_index]
+        try:
+            src_toc = src.doc.get_toc(simple=True) or []
+        except Exception:  # noqa: BLE001
+            src_toc = []
+        for entry in src_toc:
+            if not isinstance(entry, (list, tuple)) or len(entry) < 3:
+                continue
+            level, title, page = entry[0], entry[1], entry[2]
+            out_pno = page_map.get((doc_index, int(page) - 1))
+            if out_pno is None:
+                dropped += 1
+                if on_warn is not None:
+                    on_warn(f"书签「{title}」指向第 {page} 页（未被切割），已丢弃")
+                continue
+            toc.append([int(level), str(title), out_pno + 1])
+    if toc:
+        try:
+            out.set_toc(toc)
+        except Exception:  # noqa: BLE001
+            pass
+    return dropped
+
+
+def compose(
+    plan: Plan,
+    sources: list[SourceDoc],
+    on_overflow=None,
+    copy_annotations: bool = True,
+    on_warn=None,
+) -> fitz.Document:
     """按 Plan 生成输出文档（纯矢量复制）。
 
     ``on_overflow(spec, page_no)` 会在片段超出纸张页边时回调（仍按页面裁剪后放置）。
+    ``copy_annotations``（默认开启）复制落在片段内的注释/链接/表单控件，
+    并把书签重映射到包含源页的第一个输出页；``on_warn(msg)`` 接收丢弃提示。
     """
     out = fitz.open()
     grid = plan.grid
     page_rect = fitz.Rect(0, 0, grid.paper_w, grid.paper_h)
+    page_map: dict[tuple[int, int], int] = {}
+    for page_no, frags in enumerate(plan.pages):
+        for frag in frags:
+            spec = frag.spec
+            page_map.setdefault((spec.doc_index, spec.page_index), page_no)
+            for span in getattr(spec, "spans", None) or ():
+                page_map.setdefault((spec.doc_index, span[0]), page_no)
+
+    stats = {
+        "annots": 0,
+        "annot_skipped": 0,
+        "links": 0,
+        "links_skipped": 0,
+        "widgets": 0,
+        "widgets_skipped": 0,
+    }
+
     for page_no, frags in enumerate(plan.pages):
         page = out.new_page(width=grid.paper_w, height=grid.paper_h)
         for frag in frags:
@@ -221,7 +469,11 @@ def compose(plan: Plan, sources: list[SourceDoc], on_overflow=None) -> fitz.Docu
             )
             target_r = fitz.Rect(*target)
             visible = target_r & page_rect
+            spans = getattr(spec, "spans", None)
             clip = fitz.Rect(*spec.clip)
+            src_page = src.work[work_pno]
+            if spans:
+                clip, src_page = _build_span_page(src, spec)
             if visible.is_empty:
                 if on_overflow is not None:
                     on_overflow(spec, page_no)
@@ -231,26 +483,54 @@ def compose(plan: Plan, sources: list[SourceDoc], on_overflow=None) -> fitz.Docu
                     on_overflow(spec, page_no)
                 clip = fitz.Rect(
                     *clip_rect_to_visible(
-                        spec.clip,
+                        (clip.x0, clip.y0, clip.x1, clip.y1),
                         (target_r.x0, target_r.y0, target_r.x1, target_r.y1),
                         (visible.x0, visible.y0, visible.x1, visible.y1),
                     )
                 )
                 target_r = visible
             try:
-                page.show_pdf_page(
-                    target_r,
-                    src.work,
-                    work_pno,
-                    clip=clip,
-                    keep_proportion=(spec.scale == "fit"),
-                    rotate=spec.rotate,
-                )
+                if spans:
+                    page.show_pdf_page(
+                        target_r,
+                        src_page.parent,
+                        src_page.number,
+                        clip=clip,
+                        keep_proportion=(spec.scale == "fit"),
+                        rotate=spec.rotate,
+                    )
+                else:
+                    page.show_pdf_page(
+                        target_r,
+                        src.work,
+                        work_pno,
+                        clip=clip,
+                        keep_proportion=(spec.scale == "fit"),
+                        rotate=spec.rotate,
+                    )
             except Exception as exc:  # noqa: BLE001
                 raise PdfMosaicError(
                     f"放置片段失败（输出第{page_no + 1}页 单元格 "
                     f"({frag.row},{frag.col})，{spec.label()}）：{exc}"
                 ) from exc
+            if copy_annotations and not spans:
+                mapper = _fragment_mapper(clip, target_r, spec.rotate, spec.scale)
+                if mapper is not None:
+                    _copy_annotations(
+                        page, src_page, clip, mapper, page_map, spec, stats
+                    )
+        # 跨页片段不按单页注释复制（两阶段拼接，见 docs 说明）
+
+    if copy_annotations:
+        _copy_toc(out, sources, page_map, on_warn)
+        unsupported = (
+            stats["annot_skipped"] + stats["links_skipped"] + stats["widgets_skipped"]
+        )
+        if unsupported and on_warn is not None:
+            on_warn(
+                f"有 {unsupported} 个注释/链接/表单无法复制（类型不支持或目标页未映射），已跳过"
+            )
+
     out.set_metadata(
         {
             "title": "PDFMosaic output",

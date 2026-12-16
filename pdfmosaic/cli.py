@@ -118,6 +118,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="不归一化旋转页（排查用，结果可能错位）",
     )
     cut.add_argument("--dry-run", action="store_true", help="只打印规划，不写文件")
+    cut.add_argument(
+        "--no-annotations",
+        action="store_true",
+        help="不复制注释/链接/表单控件/书签（默认复制落在片段内的对象）",
+    )
     cut.add_argument("--dump-plan", metavar="PATH", help="把规划结果写成 JSON 便于复查")
     cut.add_argument("--preview", metavar="PNG", help="导出后把第 1 页渲染为 PNG")
     cut.add_argument("--dpi", type=int, default=96, help="预览 DPI（默认 96）")
@@ -161,6 +166,11 @@ def build_parser() -> argparse.ArgumentParser:
     batch.add_argument("--margin", default=None, help="覆盖模板边距")
     batch.add_argument("--gap", default=None, help="覆盖模板间距")
     batch.add_argument("--merge", action="store_true", help="合并为一个 PDF（merged-cut.pdf）")
+    batch.add_argument(
+        "--no-annotations",
+        action="store_true",
+        help="不复制注释/链接/表单控件/书签（默认复制）",
+    )
     _add_common(batch)
     batch.set_defaults(func=cmd_batch)
 
@@ -310,7 +320,12 @@ def cmd_cut(args: argparse.Namespace) -> int:
             rep.note("--dry-run：未写出 PDF")
             return 0
 
-        out_doc = compose(plan, sources)
+        out_doc = compose(
+            plan,
+            sources,
+            copy_annotations=not getattr(args, "no_annotations", False),
+            on_warn=rep.warn,
+        )
         try:
             save_document(out_doc, args.output)
             out_pages = out_doc.page_count
@@ -395,6 +410,7 @@ def cmd_batch(args: argparse.Namespace) -> int:
         cut_rows,
         cut_cols,
         merge=args.merge,
+        copy_annotations=not getattr(args, "no_annotations", False),
     )
 
     rep.note(

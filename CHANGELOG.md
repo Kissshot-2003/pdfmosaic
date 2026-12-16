@@ -12,6 +12,10 @@
   `FileDescription=PDFMosaic - PDF block cut and reflow tool (vector output)`、
   `LegalCopyright` 注明 AGPL-3.0-or-later。
 - smoke 新增异常输入用例：损坏 PDF（`error-corrupt-pdf`）与 0 页 PDF（`error-zero-page-pdf`）。
+- 注释/链接/表单/书签复制（默认开启）：复制落在片段内的注释（Highlight/Text/FreeText/
+  Square/Circle/Line/Stamp 等）、URI/文件/内部链接与表单控件，坐标随裁剪/缩放/旋转映射；
+  书签重映射到包含源页的第一个输出页，无法映射的丢弃并警告。CLI `--no-annotations` 可关闭。
+  smoke 新增 `copy-annotations` / `no-annotations` 用例。
 
 ### Changed
 
